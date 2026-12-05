@@ -14,6 +14,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	redisv1 "github.com/MrPickle311/redis-operator/api/v1"
+	"github.com/MrPickle311/redis-operator/internal/instancemanager"
 	"github.com/MrPickle311/redis-operator/internal/pki"
 )
 
@@ -22,9 +23,6 @@ const (
 	// of the Instance Manager API. Deleting it and restarting the operator
 	// rotates the CA: every instance then gets a certificate from the new one.
 	CASecretName = "redis-operator-ca"
-
-	// caCertKey is the Secret key with the CA certificate, as in cert-manager.
-	caCertKey = "ca.crt"
 
 	caValidity = 10 * 365 * 24 * time.Hour
 
@@ -81,9 +79,9 @@ func (r *RedisInstanceReconciler) ensureServerSecret(ctx context.Context, instan
 		}
 		secret.Type = corev1.SecretTypeTLS
 		secret.Data = map[string][]byte{
-			corev1.TLSCertKey:       cert.CertPEM,
-			corev1.TLSPrivateKeyKey: cert.KeyPEM,
-			caCertKey:               r.CA.CertPEM,
+			corev1.TLSCertKey:         cert.CertPEM,
+			corev1.TLSPrivateKeyKey:   cert.KeyPEM,
+			instancemanager.CACertKey: r.CA.CertPEM,
 		}
 		return nil
 	})
@@ -96,7 +94,7 @@ func (r *RedisInstanceReconciler) ensureServerSecret(ctx context.Context, instan
 // needsNewServerCert reports whether the Secret has no certificate yet, one
 // from a previous CA, or one in the last third of its lifetime.
 func (r *RedisInstanceReconciler) needsNewServerCert(secret *corev1.Secret) bool {
-	if !bytes.Equal(secret.Data[caCertKey], r.CA.CertPEM) {
+	if !bytes.Equal(secret.Data[instancemanager.CACertKey], r.CA.CertPEM) {
 		return true
 	}
 	renew, err := pki.NeedsRenewal(secret.Data[corev1.TLSCertKey], time.Now())

@@ -203,7 +203,7 @@ func (r *RedisClusterReconciler) ensureCA(ctx context.Context, cluster *redisv1.
 	if err != nil {
 		return err
 	}
-	secret.Data = map[string][]byte{caCertKey: ca.CertPEM, caKeyKey: ca.KeyPEM}
+	secret.Data = map[string][]byte{instancemanager.CACertKey: ca.CertPEM, caKeyKey: ca.KeyPEM}
 	if err := ctrl.SetControllerReference(cluster, secret, r.Scheme); err != nil {
 		return err
 	}
@@ -253,7 +253,7 @@ func (r *RedisClusterReconciler) ensureSeedService(ctx context.Context, cluster 
 		Spec: corev1.ServiceSpec{
 			Type:     corev1.ServiceTypeClusterIP,
 			Selector: clusterSelector(cluster.Name),
-			Ports:    []corev1.ServicePort{{Port: redisPort, TargetPort: intstr.FromInt32(redisPort), Name: appName}},
+			Ports:    []corev1.ServicePort{{Port: instancemanager.RedisPort, TargetPort: intstr.FromInt32(instancemanager.RedisPort), Name: appName}},
 		},
 	})
 }

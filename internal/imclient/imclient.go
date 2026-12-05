@@ -199,7 +199,7 @@ func observe(host, path string, resp *http.Response, err error, took time.Durati
 	parts := strings.Split(host, ".")
 	pod, instance, namespace := parts[0], "", ""
 	if len(parts) > 2 {
-		instance, namespace = strings.TrimSuffix(parts[1], "-hl"), parts[2]
+		instance, namespace = strings.TrimSuffix(parts[1], instancemanager.HeadlessSuffix), parts[2]
 	}
 	code := "error"
 	if err == nil {

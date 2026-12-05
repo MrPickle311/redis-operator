@@ -90,7 +90,7 @@ func buildRedisPod(instance *redisv1.RedisInstance, ordinal int32, operatorImage
 		AllowPrivilegeEscalation: new(false),
 		Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
 	}
-	controllerMount := corev1.VolumeMount{Name: controllerVolume, MountPath: controllerDir}
+	controllerMount := corev1.VolumeMount{Name: controllerVolume, MountPath: instancemanager.ControllerDir}
 
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
@@ -136,12 +136,12 @@ func buildRedisPod(instance *redisv1.RedisInstance, ordinal int32, operatorImage
 func redisContainer(instance *redisv1.RedisInstance, controllerMount corev1.VolumeMount,
 	security *corev1.SecurityContext) corev1.Container {
 	ports := []corev1.ContainerPort{
-		{ContainerPort: redisPort, Name: appName},
+		{ContainerPort: instancemanager.RedisPort, Name: appName},
 		{ContainerPort: instancemanager.ProbePort, Name: "probes"},
 		{ContainerPort: instancemanager.StatusPort, Name: "status"},
 	}
 	if clusterOf(instance) != "" {
-		ports = append(ports, corev1.ContainerPort{ContainerPort: clusterBusPort, Name: "cluster-bus"})
+		ports = append(ports, corev1.ContainerPort{ContainerPort: instancemanager.ClusterBusPort, Name: "cluster-bus"})
 	}
 	return corev1.Container{
 		Name:           appName,
@@ -156,7 +156,7 @@ func redisContainer(instance *redisv1.RedisInstance, controllerMount corev1.Volu
 		},
 		Resources: instance.Spec.Resources,
 		VolumeMounts: []corev1.VolumeMount{
-			{Name: "data", MountPath: "/data"},
+			{Name: dataVolume, MountPath: instancemanager.DataDir},
 			controllerMount,
 			{Name: certificatesVolume, MountPath: instancemanager.CertificatesDir, ReadOnly: true},
 			{Name: internalAuthVolume, MountPath: instancemanager.InternalAuthDir, ReadOnly: true},
@@ -176,7 +176,7 @@ func podVolumes(instance *redisv1.RedisInstance, claimName string) []corev1.Volu
 		{Name: controllerVolume, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
 		{Name: apiAccessVolume, VolumeSource: apiAccessVolumeSource()},
 		{Name: internalAuthVolume, VolumeSource: secret(internalAuthSecretName(instance))},
-		{Name: "data", VolumeSource: corev1.VolumeSource{
+		{Name: dataVolume, VolumeSource: corev1.VolumeSource{
 			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: claimName},
 		}},
 		{Name: certificatesVolume, VolumeSource: secret(serverSecretName(instance))},
@@ -289,7 +289,7 @@ func buildClientService(instance *redisv1.RedisInstance, suffix string, extra ma
 			Type:     corev1.ServiceTypeClusterIP,
 			Selector: selector,
 			Ports: []corev1.ServicePort{
-				{Port: redisPort, TargetPort: intstr.FromInt32(redisPort), Name: appName},
+				{Port: instancemanager.RedisPort, TargetPort: intstr.FromInt32(instancemanager.RedisPort), Name: appName},
 			},
 		},
 	}
@@ -309,8 +309,8 @@ func buildHeadlessService(instance *redisv1.RedisInstance) *corev1.Service {
 			Selector:                 instanceSelector(instance),
 			Ports: []corev1.ServicePort{
 				{
-					Port:       redisPort,
-					TargetPort: intstr.FromInt32(redisPort),
+					Port:       instancemanager.RedisPort,
+					TargetPort: intstr.FromInt32(instancemanager.RedisPort),
 					Name:       appName,
 				},
 			},

@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"time"
 
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
@@ -16,8 +15,11 @@ import (
 // HeadlessServiceName returns the name of the headless Service that gives
 // every Pod of the instance a stable DNS record.
 func HeadlessServiceName(instance string) string {
-	return instance + "-hl"
+	return instance + HeadlessSuffix
 }
+
+// HeadlessSuffix ends the name of the headless Service of an instance.
+const HeadlessSuffix = "-hl"
 
 // PodFQDN returns the stable DNS name of a Pod of the instance. Unlike the Pod
 // IP, it does not change when the Pod is recreated.
@@ -30,7 +32,7 @@ func PodFQDN(pod, instance, namespace string) string {
 // Redis Cluster elects the masters, so the first read is enough.
 func waitForInstance(ctx context.Context, c client.Reader, key types.NamespacedName, cluster bool) (*redisv1.RedisInstance, error) {
 	var instance redisv1.RedisInstance
-	err := wait.PollUntilContextCancel(ctx, 2*time.Second, true, func(ctx context.Context) (bool, error) {
+	err := wait.PollUntilContextCancel(ctx, instancePollInterval, true, func(ctx context.Context) (bool, error) {
 		if err := c.Get(ctx, key, &instance); err != nil {
 			// The API server may be unreachable for a moment: try again.
 			fmt.Fprintln(os.Stderr, "Could not read RedisInstance:", err)

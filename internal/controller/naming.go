@@ -7,8 +7,6 @@ import (
 	"github.com/MrPickle311/redis-operator/internal/instancemanager"
 )
 
-const redisPort = 6379
-
 // Reasons shared by the conditions of the operator.
 const (
 	reasonReady    = "Ready"
@@ -34,12 +32,13 @@ const (
 // emptyDir; the redis container then runs it from managerPath.
 const (
 	controllerVolume = "controller"
-	controllerDir    = "/controller"
-	managerPath      = controllerDir + "/manager"
+	managerPath      = instancemanager.ControllerDir + "/manager"
 )
 
-// Volumes with the Secrets the Instance Manager reads.
+// The volume of the instance, mounted at instancemanager.DataDir, and the
+// volumes with the Secrets the Instance Manager reads.
 const (
+	dataVolume         = "data"
 	certificatesVolume = "certificates"  // TLS of the Instance Manager API
 	internalAuthVolume = "internal-auth" // passwords of the internal users
 	apiAccessVolume    = "kube-api-access"

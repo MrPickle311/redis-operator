@@ -26,9 +26,6 @@ const labelCluster = "redis.operator.com/cluster"
 // kindRedisCluster is the kind of a RedisCluster in references to it.
 const kindRedisCluster = "RedisCluster"
 
-// clusterBusPort is where the nodes of a Redis Cluster talk to each other.
-const clusterBusPort = 16379
-
 // clusterOf returns the RedisCluster the instance is a shard of, or "" for a
 // RedisInstance of its own. A shard runs Redis in cluster mode: Redis Cluster
 // elects the masters, so the logic of the primary of the operator is off.

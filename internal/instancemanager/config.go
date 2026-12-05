@@ -16,26 +16,19 @@ import (
 )
 
 // aofDir is where Redis keeps the AOF, on the volume of the instance.
-const aofDir = "/data/appendonlydir"
+const aofDir = DataDir + "/appendonlydir"
 
 // snapshotSchedule is when Redis takes an RDB snapshot (the default of
 // Redis): after an hour with one write, 5 minutes with 100, a minute with
 // 10000.
 const snapshotSchedule = "3600 1 300 100 60 10000"
 
-// The values of ConfigRequest.Persistence, as in spec.redis.persistence.
-const (
-	PersistenceAOF  = "aof"
-	PersistenceRDB  = "rdb"
-	PersistenceNone = "none"
-)
-
 // ConfigRequest is the body of POST /config: the configuration of
 // spec.redis that the running Redis must have.
 type ConfigRequest struct {
-	Persistence     string `json:"persistence"`
-	MaxmemoryPolicy string `json:"maxmemoryPolicy"`
-	MaxmemoryRatio  int    `json:"maxmemoryRatio"`
+	Persistence     redisv1.Persistence `json:"persistence"`
+	MaxmemoryPolicy string              `json:"maxmemoryPolicy"`
+	MaxmemoryRatio  int                 `json:"maxmemoryRatio"`
 	// MinReplicasToWrite and MinReplicasMaxLag are spec.replication.
 	MinReplicasToWrite int               `json:"minReplicasToWrite"`
 	MinReplicasMaxLag  int               `json:"minReplicasMaxLag"`
@@ -50,7 +43,7 @@ func ConfigFor(instance *redisv1.RedisInstance) ConfigRequest {
 		parameters[name] = string(value)
 	}
 	return ConfigRequest{
-		Persistence:     string(instance.Spec.Redis.Persistence),
+		Persistence:     instance.Spec.Redis.Persistence,
 		MaxmemoryPolicy: instance.Spec.Redis.MaxmemoryPolicy,
 		MaxmemoryRatio:  int(instance.Spec.Redis.MaxmemoryRatio),
 		Parameters:      parameters,
@@ -80,7 +73,7 @@ type option struct {
 // order it applies them. appendonly is not one of them, see applyPersistence.
 func liveOptions(req ConfigRequest, memoryLimit int64) []option {
 	save := snapshotSchedule
-	if req.Persistence == PersistenceNone {
+	if req.Persistence == redisv1.PersistenceNone {
 		save = ""
 	}
 	options := append(make([]option, 0, 5+len(req.Parameters)),
@@ -116,7 +109,7 @@ func applyConfig(ctx context.Context, rdb *redis.Client, req ConfigRequest, memo
 		resp.Changed = resp.Changed || changed
 	}
 
-	changed, err := applyPersistence(ctx, rdb, req.Persistence == PersistenceAOF, aofDir)
+	changed, err := applyPersistence(ctx, rdb, req.Persistence == redisv1.PersistenceAOF, aofDir)
 	if err != nil {
 		return ConfigResponse{}, err
 	}

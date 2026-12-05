@@ -233,7 +233,7 @@ var _ = Describe("RedisCluster controller", Ordered, func() {
 		Expect(k8sClient.Get(ctx, objectKey("rc-0-0"), pod)).To(Succeed())
 		Expect(pod.Labels).To(HaveKeyWithValue(labelCluster, name))
 		Expect(pod.Spec.Containers[0].Command).To(ContainElement("--cluster"))
-		Expect(pod.Spec.Containers[0].Ports).To(ContainElement(HaveField("ContainerPort", int32(clusterBusPort))))
+		Expect(pod.Spec.Containers[0].Ports).To(ContainElement(HaveField("ContainerPort", int32(instancemanager.ClusterBusPort))))
 		Expect(pod.Spec.Volumes).To(ContainElement(HaveField("VolumeSource.Secret.SecretName", "rc-internal-auth")),
 			"every shard logs in to the others for MIGRATE with the same password")
 
@@ -248,7 +248,7 @@ var _ = Describe("RedisCluster controller", Ordered, func() {
 		Expect(cert.DNSNames).To(ContainElements("rc.default.svc", "*.rc-0-hl.default.svc"))
 		var ca corev1.Secret
 		Expect(k8sClient.Get(ctx, objectKey("rc-ca"), &ca)).To(Succeed())
-		Expect(tlsSecret.Data[caCertKey]).To(Equal(ca.Data[caCertKey]))
+		Expect(tlsSecret.Data[instancemanager.CACertKey]).To(Equal(ca.Data[instancemanager.CACertKey]))
 	})
 
 	Context("with a RedisUser of the cluster", Ordered, func() {
@@ -322,7 +322,7 @@ var _ = Describe("RedisCluster controller", Ordered, func() {
 
 		var policy networkingv1.NetworkPolicy
 		Expect(k8sClient.Get(ctx, objectKey("rc-1"), &policy)).To(Succeed())
-		bus, redis, tcp := intstr.FromInt(clusterBusPort), intstr.FromInt(redisPort), corev1.ProtocolTCP
+		bus, redis, tcp := intstr.FromInt(instancemanager.ClusterBusPort), intstr.FromInt(instancemanager.RedisPort), corev1.ProtocolTCP
 		Expect(policy.Spec.Ingress).To(ContainElement(networkingv1.NetworkPolicyIngressRule{
 			Ports: []networkingv1.NetworkPolicyPort{{Protocol: &tcp, Port: &bus}, {Protocol: &tcp, Port: &redis}},
 			From:  []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{labelCluster: name}}}},

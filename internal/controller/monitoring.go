@@ -44,14 +44,14 @@ func exporterContainer(instance *redisv1.RedisInstance, controllerMount corev1.V
 		Image: instance.Spec.Monitoring.Image,
 		Ports: []corev1.ContainerPort{{ContainerPort: exporterPort, Name: "metrics"}},
 		Env: []corev1.EnvVar{
-			{Name: "REDIS_ADDR", Value: "unix://" + controllerDir + "/redis.sock"},
+			{Name: "REDIS_ADDR", Value: "unix://" + instancemanager.RedisSocketPath},
 			{Name: "REDIS_USER", Value: instancemanager.OperatorUser},
 			{Name: "REDIS_PASSWORD", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
 				LocalObjectReference: corev1.LocalObjectReference{Name: internalAuthSecretName(instance)},
 				Key:                  instancemanager.OperatorPasswordKey,
 			}}},
 			// redis_script_values: a sample of the keys by type and memory.
-			{Name: "REDIS_EXPORTER_SCRIPT", Value: controllerDir + "/" + instancemanager.KeysScript},
+			{Name: "REDIS_EXPORTER_SCRIPT", Value: instancemanager.ControllerDir + "/" + instancemanager.KeysScript},
 		},
 		Resources: corev1.ResourceRequirements{
 			Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("10m"), corev1.ResourceMemory: resource.MustParse("32Mi")},

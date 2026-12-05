@@ -15,13 +15,16 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 )
 
-// redisPort is where redis-server listens, in every Pod.
-const redisPort = 6379
+// RedisPort is where redis-server listens, in every Pod.
+const RedisPort = 6379
+
+// DataDir is where the operator mounts the volume of the instance.
+const DataDir = "/data"
 
 // epochPath keeps the highest epoch the Instance Manager has accepted, with
 // the UID of its RedisInstance. It is on the PVC, so it survives restarts of
 // the Pod.
-const epochPath = "/data/.operator/epoch"
+const epochPath = DataDir + "/.operator/epoch"
 
 // ReplicaOfRequest is the body of POST /replicaof.
 type ReplicaOfRequest struct {
@@ -142,9 +145,9 @@ func replicaOf(ctx context.Context, rdb *redis.Client, primaryHost string) (bool
 	if err != nil {
 		return false, err
 	}
-	changed := status.Role != "slave" || status.MasterHost != primaryHost || status.MasterPort != redisPort
+	changed := status.Role != RoleReplica || status.MasterHost != primaryHost || status.MasterPort != RedisPort
 	if changed {
-		if err := rdb.ReplicaOf(ctx, primaryHost, strconv.Itoa(redisPort)).Err(); err != nil {
+		if err := rdb.ReplicaOf(ctx, primaryHost, strconv.Itoa(RedisPort)).Err(); err != nil {
 			return false, err
 		}
 	}

@@ -161,7 +161,7 @@ func (r *RedisInstanceReconciler) serverCertificate(ctx context.Context, instanc
 		user := serverCert{
 			cert: secret.Data[corev1.TLSCertKey],
 			key:  secret.Data[corev1.TLSPrivateKeyKey],
-			ca:   secret.Data[caCertKey],
+			ca:   secret.Data[instancemanager.CACertKey],
 		}
 		if problem := validateUserCert(user, requiredDNSNames(instance)); problem != "" {
 			return serverCert{}, fmt.Sprintf("Secret %s: %s", ref.Name, problem), nil
@@ -265,7 +265,7 @@ func (r *RedisInstanceReconciler) ensureInstanceCA(ctx context.Context, instance
 		if err != nil {
 			return pki.KeyPair{}, err
 		}
-		secret.Data = map[string][]byte{caCertKey: ca.CertPEM, caKeyKey: ca.KeyPEM}
+		secret.Data = map[string][]byte{instancemanager.CACertKey: ca.CertPEM, caKeyKey: ca.KeyPEM}
 		if err := ctrl.SetControllerReference(instance, secret, r.Scheme); err != nil {
 			return pki.KeyPair{}, err
 		}
@@ -278,7 +278,7 @@ func (r *RedisInstanceReconciler) ensureInstanceCA(ctx context.Context, instance
 	if err != nil {
 		return pki.KeyPair{}, err
 	}
-	return pki.KeyPair{CertPEM: secret.Data[caCertKey], KeyPEM: secret.Data[caKeyKey]}, nil
+	return pki.KeyPair{CertPEM: secret.Data[instancemanager.CACertKey], KeyPEM: secret.Data[caKeyKey]}, nil
 }
 
 // ensureRedisTLSSecret writes the TLS Secret the Pods mount:
@@ -312,7 +312,7 @@ func (r *RedisInstanceReconciler) ensureRedisTLSSecret(ctx context.Context, inst
 		secret.Data = map[string][]byte{
 			corev1.TLSCertKey:                  server.cert,
 			corev1.TLSPrivateKeyKey:            server.key,
-			caCertKey:                          server.ca,
+			instancemanager.CACertKey:          server.ca,
 			instancemanager.TLSReplicationCert: replicationCert,
 			instancemanager.TLSReplicationKey:  replicationKey,
 			instancemanager.TLSTrustedCAs:      trusted,
@@ -345,7 +345,7 @@ func needsNewReplicationCert(cert []byte, ca pki.KeyPair, now time.Time) bool {
 // needsNewRedisCert reports whether the Secret has no certificate yet, one
 // from another CA, for other names, or in the last third of its lifetime.
 func needsNewRedisCert(secret *corev1.Secret, ca pki.KeyPair, names []string, now time.Time) bool {
-	if !bytes.Equal(secret.Data[caCertKey], ca.CertPEM) {
+	if !bytes.Equal(secret.Data[instancemanager.CACertKey], ca.CertPEM) {
 		return true
 	}
 	certNames, err := pki.DNSNames(secret.Data[corev1.TLSCertKey])

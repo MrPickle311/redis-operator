@@ -16,6 +16,9 @@ import (
 	"sync"
 
 	"github.com/redis/go-redis/v9"
+	corev1 "k8s.io/api/core/v1"
+
+	redisv1 "github.com/MrPickle311/redis-operator/api/v1"
 )
 
 // StatusPort serves the API of the Instance Manager to the operator, over mTLS.
@@ -26,6 +29,9 @@ const OperatorCommonName = "redis-operator"
 
 // RoleMaster is how Redis calls its primary, in INFO and CLUSTER NODES.
 const RoleMaster = "master"
+
+// RoleReplica is the role INFO replication reports for a replica.
+const RoleReplica = "slave"
 
 // InstanceStatus is what GET /status returns: the replication state of Redis
 // as INFO replication reports it.
@@ -99,7 +105,7 @@ func apiHandler(rdb *redis.Client, guard *epochGuard, ready *readiness) http.Han
 	mux.HandleFunc("POST /config", func(w http.ResponseWriter, r *http.Request) {
 		var req ConfigRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.MaxmemoryPolicy == "" || req.MaxmemoryRatio < 1 ||
-			!slices.Contains([]string{PersistenceAOF, PersistenceRDB, PersistenceNone}, req.Persistence) {
+			!slices.Contains([]redisv1.Persistence{redisv1.PersistenceAOF, redisv1.PersistenceRDB, redisv1.PersistenceNone}, req.Persistence) {
 			http.Error(w, "expected a JSON body with persistence, maxmemoryPolicy and maxmemoryRatio", http.StatusBadRequest)
 			return
 		}
@@ -220,11 +226,11 @@ func serverTLSConfig(dir string) *tls.Config {
 }
 
 func loadServerTLSConfig(dir string) (*tls.Config, error) {
-	cert, err := tls.LoadX509KeyPair(filepath.Join(dir, "tls.crt"), filepath.Join(dir, "tls.key"))
+	cert, err := tls.LoadX509KeyPair(filepath.Join(dir, corev1.TLSCertKey), filepath.Join(dir, corev1.TLSPrivateKeyKey))
 	if err != nil {
 		return nil, err
 	}
-	caPEM, err := os.ReadFile(filepath.Join(dir, "ca.crt"))
+	caPEM, err := os.ReadFile(filepath.Join(dir, CACertKey))
 	if err != nil {
 		return nil, err
 	}

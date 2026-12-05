@@ -18,12 +18,12 @@ import (
 	"github.com/MrPickle311/redis-operator/internal/slots"
 )
 
-// clusterBusPort is where the nodes of a Redis Cluster talk to each other.
-const clusterBusPort = 16379
+// ClusterBusPort is where the nodes of a Redis Cluster talk to each other.
+const ClusterBusPort = 16379
 
 // clusterConfigPath is on the PVC, next to the data: a restarted node keeps
 // its ID, its slots and the nodes it knows.
-const clusterConfigPath = "/data/nodes.conf"
+const clusterConfigPath = DataDir + "/nodes.conf"
 
 // clusterConfig returns the lines of redis.conf for a node of a Redis
 // Cluster announcing hostname, its Pod DNS name.
@@ -36,7 +36,7 @@ cluster-port %d
 cluster-announce-hostname %s
 cluster-preferred-endpoint-type hostname
 cluster-allow-replica-migration no
-`, clusterConfigPath, clusterBusPort, hostname)
+`, clusterConfigPath, ClusterBusPort, hostname)
 	if tls {
 		conf += "tls-cluster yes\n"
 	}
@@ -303,7 +303,7 @@ func clusterMeet(ctx context.Context, rdb *redis.Client, req ClusterRequest) (bo
 	if slices.ContainsFunc(nodes, func(n clusterNode) bool { return nodeIP(n) == ips[0] }) {
 		return false, nil
 	}
-	return true, rdb.ClusterMeet(ctx, ips[0], strconv.Itoa(redisPort)).Err()
+	return true, rdb.ClusterMeet(ctx, ips[0], strconv.Itoa(RedisPort)).Err()
 }
 
 // clusterAddSlots makes the node serve req.Slots, unless it already does. A
@@ -448,7 +448,7 @@ func migrateKeys(ctx context.Context, rdb *redis.Client, req ClusterRequest, key
 // migrate runs MIGRATE of keys to the node at host, logged in as this node
 // is: the target knows the user, as the cluster has one Secret.
 func migrate(ctx context.Context, rdb *redis.Client, host string, keys []string) error {
-	args := []any{"MIGRATE", host, redisPort, "", 0, 5000}
+	args := []any{"MIGRATE", host, RedisPort, "", 0, 5000}
 	if opts := rdb.Options(); opts.Password != "" {
 		args = append(args, "AUTH2", opts.Username, opts.Password)
 	}
@@ -459,7 +459,9 @@ func migrate(ctx context.Context, rdb *redis.Client, host string, keys []string)
 	return rdb.Do(ctx, args...).Err()
 }
 
-func isBusyKey(err error) bool { return err != nil && strings.Contains(err.Error(), "BUSYKEY") }
+func isBusyKey(err error) bool {
+	return err != nil && strings.Contains(err.Error(), ErrBusyKey.Error())
+}
 
 // clusterSetNode hands req.Slot to the master req.NodeID: on the target it
 // ends the import, on the source, emptied by /cluster/migrate, it ends the

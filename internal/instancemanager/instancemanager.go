@@ -61,7 +61,7 @@ func RunInstance(ctx context.Context, c client.Reader, opts Options) error {
 
 	rdb := redis.NewClient(&redis.Options{
 		Network:     "unix",
-		Addr:        redisSocketPath,
+		Addr:        RedisSocketPath,
 		Username:    OperatorUser,
 		Password:    auth.operatorPassword,
 		DialTimeout: time.Second,

@@ -125,8 +125,8 @@ func networkPolicySpec(instance *redisv1.RedisInstance, operatorNamespace string
 		PodSelector: instances,
 		PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress},
 		Ingress: []networkingv1.NetworkPolicyIngressRule{
-			{Ports: port(redisPort), From: instance.Spec.NetworkPolicy.AllowFrom},
-			{Ports: port(redisPort), From: []networkingv1.NetworkPolicyPeer{{PodSelector: &instances}}},
+			{Ports: port(instancemanager.RedisPort), From: instance.Spec.NetworkPolicy.AllowFrom},
+			{Ports: port(instancemanager.RedisPort), From: []networkingv1.NetworkPolicyPeer{{PodSelector: &instances}}},
 			{Ports: port(instancemanager.StatusPort), From: []networkingv1.NetworkPolicyPeer{{
 				NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": operatorNamespace}},
 				PodSelector:       &metav1.LabelSelector{MatchLabels: operatorPodLabels},
@@ -144,7 +144,7 @@ func networkPolicySpec(instance *redisv1.RedisInstance, operatorNamespace string
 	if cluster := clusterOf(instance); cluster != "" {
 		nodes := metav1.LabelSelector{MatchLabels: clusterSelector(cluster)}
 		spec.Ingress = append(spec.Ingress, networkingv1.NetworkPolicyIngressRule{
-			Ports: append(port(clusterBusPort), port(redisPort)...), From: []networkingv1.NetworkPolicyPeer{{PodSelector: &nodes}},
+			Ports: append(port(instancemanager.ClusterBusPort), port(instancemanager.RedisPort)...), From: []networkingv1.NetworkPolicyPeer{{PodSelector: &nodes}},
 		})
 	}
 	return spec

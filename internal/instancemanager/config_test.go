@@ -26,7 +26,7 @@ func TestConfigFor(t *testing.T) {
 		Parameters:      map[string]redisv1.ParameterValue{"hz": "20"},
 	}, Replication: redisv1.ReplicationSpec{MinReplicasToWrite: 1, MinReplicasMaxLag: 5}}}
 	want := ConfigRequest{
-		Persistence: PersistenceRDB, MaxmemoryPolicy: "allkeys-lru", MaxmemoryRatio: 80,
+		Persistence: redisv1.PersistenceRDB, MaxmemoryPolicy: "allkeys-lru", MaxmemoryRatio: 80,
 		Parameters:         map[string]string{"hz": "20"},
 		MinReplicasToWrite: 1, MinReplicasMaxLag: 5,
 	}
@@ -56,7 +56,7 @@ func TestAOFExistsOnlyWithAManifest(t *testing.T) {
 
 func TestLiveOptions(t *testing.T) {
 	req := ConfigRequest{
-		Persistence:     PersistenceAOF,
+		Persistence:     redisv1.PersistenceAOF,
 		MaxmemoryPolicy: "allkeys-lru",
 		MaxmemoryRatio:  75,
 		Parameters:      map[string]string{"notify-keyspace-events": "Ex", "hz": "20"},
@@ -77,7 +77,7 @@ func TestLiveOptions(t *testing.T) {
 		t.Errorf("liveOptions() = %v, want %v", got, want)
 	}
 
-	for persistence, wantSave := range map[string]string{PersistenceRDB: snapshotSchedule, PersistenceNone: ""} {
+	for persistence, wantSave := range map[redisv1.Persistence]string{redisv1.PersistenceRDB: snapshotSchedule, redisv1.PersistenceNone: ""} {
 		req.Persistence = persistence
 		if save := liveOptions(req, 0)[2]; save != (option{"save", wantSave}) {
 			t.Errorf("persistence %s: %v, want save %q", persistence, save, wantSave)
@@ -145,7 +145,7 @@ func TestApplyConfigOnRedis(t *testing.T) {
 		}
 	}
 	req := ConfigRequest{
-		Persistence:     PersistenceAOF,
+		Persistence:     redisv1.PersistenceAOF,
 		MaxmemoryPolicy: "allkeys-lru",
 		MaxmemoryRatio:  75,
 		Parameters:      map[string]string{"hz": "20", "notify-keyspace-events": "Ex", "databases": "32"},
@@ -175,7 +175,7 @@ func TestApplyConfigOnRedis(t *testing.T) {
 		if err := rdb.Do(ctx, "BGREWRITEAOF").Err(); err != nil && !strings.Contains(err.Error(), "already in progress") {
 			t.Fatal(err)
 		}
-		req.Persistence = PersistenceRDB
+		req.Persistence = redisv1.PersistenceRDB
 		if resp := apply(req); !resp.Changed {
 			t.Error("Changed = false when the AOF went off")
 		}
@@ -192,7 +192,7 @@ func TestApplyConfigOnRedis(t *testing.T) {
 	})
 
 	t.Run("takes no snapshots without persistence", func(t *testing.T) {
-		req.Persistence = PersistenceNone
+		req.Persistence = redisv1.PersistenceNone
 		apply(req)
 		want("save", "")
 	})
@@ -214,7 +214,7 @@ func TestConfigureOnStartMakesThePodReady(t *testing.T) {
 	if err := ready.check(ctx); err != errNotConfigured {
 		t.Fatalf("check() = %v before the configuration, want errNotConfigured", err)
 	}
-	config := ConfigRequest{Persistence: PersistenceAOF, MaxmemoryPolicy: "volatile-lru", MaxmemoryRatio: 50}
+	config := ConfigRequest{Persistence: redisv1.PersistenceAOF, MaxmemoryPolicy: "volatile-lru", MaxmemoryRatio: 50}
 	configureOnStart(ctx, rdb, config, 1<<30, ready)
 	if err := ready.check(ctx); err != nil {
 		t.Errorf("check() = %v after the configuration, want ready", err)

@@ -6,6 +6,10 @@ import (
 	"path/filepath"
 	"strings"
 	"unicode"
+
+	corev1 "k8s.io/api/core/v1"
+
+	redisv1 "github.com/MrPickle311/redis-operator/api/v1"
 )
 
 // InternalAuthDir is where the operator mounts the Secret with the passwords
@@ -20,13 +24,21 @@ const (
 	ReplicationPasswordKey = "replication-password"
 )
 
-// redisConfPath is in the emptyDir the Instance Manager binary was copied to:
+// ControllerDir is the emptyDir the Instance Manager binary is copied to:
 // writable, private to the Pod and gone with it.
-const redisConfPath = "/controller/redis.conf"
+const ControllerDir = "/controller"
+
+// redisConfPath is in ControllerDir.
+const redisConfPath = ControllerDir + "/redis.conf"
 
 // TLSDir is where the operator mounts the TLS Secret of Redis: tls.crt and
 // tls.key, the certificate Redis serves, ca.crt, its CA, and the files below.
 const TLSDir = "/tls"
+
+// CACertKey is the key of the CA certificate in the TLS Secrets the operator
+// writes, of Redis and of the Instance Manager API, next to corev1.TLSCertKey
+// and corev1.TLSPrivateKeyKey.
+const CACertKey = "ca.crt"
 
 // Files of the TLS Secret of Redis besides tls.crt, tls.key and ca.crt.
 const (
@@ -39,10 +51,10 @@ const (
 	TLSTrustedCAs = "trusted.crt"
 )
 
-// redisSocketPath is where the Instance Manager reaches redis-server: a unix
-// socket in the same emptyDir, so it needs no TLS and no certificate for
-// "localhost", and nothing outside the Pod can reach it.
-const redisSocketPath = "/controller/redis.sock"
+// RedisSocketPath is where the Instance Manager and the exporter reach
+// redis-server: a unix socket in ControllerDir, so it needs no TLS and no
+// certificate for "localhost", and nothing outside the Pod can reach it.
+const RedisSocketPath = ControllerDir + "/redis.sock"
 
 type internalAuth struct {
 	operatorPassword    string
@@ -101,12 +113,12 @@ unixsocketperm 700
 		// of slots, so it needs no approval.
 		ReplicationUser, onOff(replicaOf != "" || opts.Cluster), auth.replicationPassword,
 		ReplicationUser, auth.replicationPassword,
-		maxmemory, maxmemoryPolicy, opts.Databases, opts.IOThreads, yesNo(aof), redisSocketPath)
+		maxmemory, maxmemoryPolicy, opts.Databases, opts.IOThreads, yesNo(aof), RedisSocketPath)
 	if opts.TLS {
 		// Only TLS on 6379; the Instance Manager keeps the unix socket.
 		// Replicas connect to the primary over TLS too.
 		fmt.Fprintf(&conf, "port 0\ntls-port %d\ntls-replication yes\ntls-auth-clients %s\n",
-			redisPort, tlsAuthClients(opts.TLSClientAuth))
+			RedisPort, tlsAuthClients(opts.TLSClientAuth))
 		for _, option := range tlsFileOptions {
 			fmt.Fprintf(&conf, "%s %s\n", option.name, option.value)
 		}
@@ -115,7 +127,7 @@ unixsocketperm 700
 		conf.WriteString(clusterConfig(PodFQDN(opts.PodName, opts.Instance, opts.Namespace), opts.TLS))
 	}
 	if replicaOf != "" {
-		fmt.Fprintf(&conf, "replicaof %s %d\n", replicaOf, redisPort)
+		fmt.Fprintf(&conf, "replicaof %s %d\n", replicaOf, RedisPort)
 	}
 	return conf.String()
 }
@@ -137,8 +149,8 @@ func yesNo(b bool) string {
 // tlsFileOptions are the options of redis.conf that name the files of the
 // TLS Secret. Redis reads them again on CONFIG SET, see watchTLS.
 var tlsFileOptions = []option{
-	{"tls-cert-file", TLSDir + "/tls.crt"},
-	{"tls-key-file", TLSDir + "/tls.key"},
+	{"tls-cert-file", TLSDir + "/" + corev1.TLSCertKey},
+	{"tls-key-file", TLSDir + "/" + corev1.TLSPrivateKeyKey},
 	{"tls-client-cert-file", TLSDir + "/" + TLSReplicationCert},
 	{"tls-client-key-file", TLSDir + "/" + TLSReplicationKey},
 	{"tls-ca-cert-file", TLSDir + "/" + TLSTrustedCAs},
@@ -146,10 +158,10 @@ var tlsFileOptions = []option{
 
 // tlsAuthClients maps spec.tls.clientAuth to tls-auth-clients.
 func tlsAuthClients(clientAuth string) string {
-	switch clientAuth {
-	case "required":
+	switch redisv1.TLSClientAuth(clientAuth) {
+	case redisv1.TLSClientAuthRequired:
 		return redisYes
-	case "optional":
+	case redisv1.TLSClientAuthOptional:
 		return "optional"
 	}
 	return "no"

@@ -102,7 +102,7 @@ func (r *RedisInstanceReconciler) readyReplicas(ctx context.Context, instance *r
 		callCtx, cancel := context.WithTimeout(ctx, failoverCallTimeout)
 		status, err := r.InstanceManager.Status(callCtx, podFQDN(instance, ordinal))
 		cancel()
-		if err != nil || status.Role != "slave" {
+		if err != nil || status.Role != instancemanager.RoleReplica {
 			continue
 		}
 		candidates = append(candidates, candidate{ordinal: ordinal, status: status})
