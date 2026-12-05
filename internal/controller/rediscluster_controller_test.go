@@ -39,6 +39,7 @@ import (
 
 	redisv1 "github.com/MrPickle311/redis-operator/api/v1"
 	"github.com/MrPickle311/redis-operator/internal/instancemanager"
+	"github.com/MrPickle311/redis-operator/internal/slots"
 )
 
 func newRedisCluster(name string) *redisv1.RedisCluster {
@@ -509,11 +510,8 @@ func TestSlotRangeCoversEverySlotOnce(t *testing.T) {
 	for shard := range int32(5) {
 		ranges = append(ranges, slotRange(shard, 5))
 	}
-	if ranges[0] != "0-3275" || ranges[4] != "13107-16383" || countSlots(ranges) != clusterSlots {
+	if ranges[0] != "0-3275" || ranges[4] != "13107-16383" || slots.Len(ranges) != slots.Count {
 		t.Errorf("slotRange() = %v", ranges)
-	}
-	if countSlots([]string{"0-5460", "12000"}) != 5462 {
-		t.Error("countSlots() miscounts a single slot")
 	}
 }
 
@@ -642,18 +640,18 @@ func TestSlotMovesAreMinimal(t *testing.T) {
 			count := max(shards, slices.Max(owners)+1)
 			nodes := make([]clusterNode, 0, count)
 			for shard := range count {
-				var slots []string
-				for s := 0; s < clusterSlots; s++ {
+				var ranges []string
+				for s := 0; s < slots.Count; s++ {
 					if owners[s] == shard {
 						first := s
-						for s+1 < clusterSlots && owners[s+1] == shard {
+						for s+1 < slots.Count && owners[s+1] == shard {
 							s++
 						}
-						slots = append(slots, fmt.Sprintf("%d-%d", first, s))
+						ranges = append(ranges, fmt.Sprintf("%d-%d", first, s))
 					}
 				}
 				nodes = append(nodes, clusterNode{shard: shard, pod: strconv.Itoa(int(shard)),
-					status: &instancemanager.ClusterStatus{NodeID: strconv.Itoa(int(shard)), Slots: slots}})
+					status: &instancemanager.ClusterStatus{NodeID: strconv.Itoa(int(shard)), Slots: ranges}})
 			}
 			move, ok := nextSlotMove(nodes, shards, nil)
 			if left := slotsToMove(nodes, shards); left != 4096-moves {
@@ -666,9 +664,9 @@ func TestSlotMovesAreMinimal(t *testing.T) {
 			moves++
 		}
 	}
-	owners := make([]int32, clusterSlots)
+	owners := make([]int32, slots.Count)
 	for s := range owners {
-		owners[s] = int32(s * 3 / clusterSlots)
+		owners[s] = int32(s * 3 / slots.Count)
 	}
 	before := slices.Clone(owners)
 	owners, moves := reshard(owners, 4)

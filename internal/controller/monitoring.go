@@ -24,6 +24,7 @@ import (
 
 	redisv1 "github.com/MrPickle311/redis-operator/api/v1"
 	"github.com/MrPickle311/redis-operator/internal/instancemanager"
+	"github.com/MrPickle311/redis-operator/internal/slots"
 )
 
 // exporterPort is where the redis_exporter sidecar serves its metrics.
@@ -178,7 +179,7 @@ func (c StatusCollector) Collect(ch chan<- prometheus.Metric) {
 			ns, name := cl.Namespace, cl.Name
 			for _, s := range cl.Status.Shards {
 				shard := strings.TrimPrefix(s.Name, name+"-")
-				gauge(shardSlotsDesc, float64(countSlots(strings.Split(s.Slots, ","))), ns, name, shard)
+				gauge(shardSlotsDesc, float64(slots.Len(strings.Split(s.Slots, ","))), ns, name, shard)
 				if s.Primary != "" {
 					gauge(shardPrimaryDesc, 1, ns, name, shard, s.Primary)
 				}
@@ -202,21 +203,18 @@ func (c StatusCollector) Collect(ch chan<- prometheus.Metric) {
 // slotBlockShards returns, for every block of slotBlockSize slots, the
 // number of the shard that serves most of them, or -1 when none serves any.
 func slotBlockShards(shards []redisv1.ShardStatus, cluster string) []int {
-	counts := make([]map[int]int, clusterSlots/slotBlockSize)
+	counts := make([]map[int]int, slots.Count/slotBlockSize)
 	for _, s := range shards {
 		shard, err := strconv.Atoi(strings.TrimPrefix(s.Name, cluster+"-"))
 		if err != nil {
 			continue
 		}
-		for r := range strings.SplitSeq(s.Slots, ",") {
-			first, last, ok := parseSlotRange(r)
-			for slot := first; ok && slot <= last && slot < clusterSlots; slot++ {
-				block := slot / slotBlockSize
-				if counts[block] == nil {
-					counts[block] = map[int]int{}
-				}
-				counts[block][shard]++
+		for slot := range slots.All(strings.Split(s.Slots, ",")) {
+			block := slot / slotBlockSize
+			if counts[block] == nil {
+				counts[block] = map[int]int{}
 			}
+			counts[block][shard]++
 		}
 	}
 	owners := make([]int, len(counts))

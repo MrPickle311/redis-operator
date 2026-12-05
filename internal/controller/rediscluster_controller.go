@@ -43,6 +43,7 @@ import (
 	"github.com/MrPickle311/redis-operator/internal/imclient"
 	"github.com/MrPickle311/redis-operator/internal/instancemanager"
 	"github.com/MrPickle311/redis-operator/internal/pki"
+	"github.com/MrPickle311/redis-operator/internal/slots"
 )
 
 // RedisClusterReconciler reconciles a RedisCluster object
@@ -329,9 +330,9 @@ func setClusterStatus(cluster *redisv1.RedisCluster, nodes []clusterNode, total 
 		Message:            "Masters serve all 16384 slots",
 		ObservedGeneration: cluster.Generation,
 	}
-	if uncovered := clusterSlots - countSlots(served); uncovered > 0 {
+	if uncovered := slots.Count - slots.Len(served); uncovered > 0 {
 		covered.Status, covered.Reason = metav1.ConditionFalse, "Uncovered"
-		covered.Message = fmt.Sprintf("%d of %d slots have no master", uncovered, clusterSlots)
+		covered.Message = fmt.Sprintf("%d of %d slots have no master", uncovered, slots.Count)
 	}
 	meta.SetStatusCondition(&cluster.Status.Conditions, covered)
 

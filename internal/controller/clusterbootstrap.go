@@ -3,14 +3,10 @@ package controller
 import (
 	"fmt"
 	"slices"
-	"strconv"
-	"strings"
 
 	"github.com/MrPickle311/redis-operator/internal/instancemanager"
+	"github.com/MrPickle311/redis-operator/internal/slots"
 )
-
-// clusterSlots is the number of hash slots of a Redis Cluster.
-const clusterSlots = 16384
 
 // clusterNode is what the operator knows about one node of a RedisCluster.
 type clusterNode struct {
@@ -27,9 +23,10 @@ type clusterAction struct {
 	req           instancemanager.ClusterRequest
 }
 
-// slotRange returns the slots of shard: an equal part of all 16384.
+// slotRange returns the slots of shard: an equal part of all of them, see slots.Share.
 func slotRange(shard, shards int32) string {
-	return fmt.Sprintf("%d-%d", shard*clusterSlots/shards, (shard+1)*clusterSlots/shards-1)
+	first, end := slots.Share(shard, shards)
+	return fmt.Sprintf("%d-%d", first, end-1)
 }
 
 // planCluster returns the next commands that build the cluster from nodes,
@@ -65,7 +62,8 @@ func planCluster(nodes []clusterNode, shards, perShard int32, assigned map[int32
 	owners := slotOwners(nodes)
 	for shard := range shards {
 		members := shardNodes(nodes, shard)
-		free := !slices.ContainsFunc(owners[shard*clusterSlots/shards:(shard+1)*clusterSlots/shards], func(o int) bool { return o >= 0 })
+		first, end := slots.Share(shard, shards)
+		free := !slices.ContainsFunc(owners[first:end], func(o int) bool { return o >= 0 })
 		if len(members) > 0 && shardMaster(members) == nil && !assigned[shard] && free {
 			actions = append(actions, clusterAction{members[0].host, "addslots",
 				instancemanager.ClusterRequest{Slots: slotRange(shard, shards)}})
@@ -252,7 +250,7 @@ func balanceSlotMove(nodes []clusterNode, owners []int, shards int32, leader fun
 	if to == nil || donor < 0 {
 		return slotMove{}, false
 	}
-	for s := clusterSlots - 1; s >= 0; s-- {
+	for s := slots.Count - 1; s >= 0; s-- {
 		if nodes[owners[s]].shard == nodes[donor].shard {
 			return slotMove{s, nodes[owners[s]], *to}, true
 		}
@@ -290,7 +288,8 @@ func slotShare(shard, shards int32) int {
 	if shard >= shards {
 		return 0
 	}
-	return int((shard+1)*clusterSlots/shards - shard*clusterSlots/shards)
+	first, end := slots.Share(shard, shards)
+	return end - first
 }
 
 // shardSlotCounts counts the slots of every shard in owners, see slotOwners.
@@ -307,42 +306,14 @@ func shardSlotCounts(nodes []clusterNode, owners []int) map[int32]int {
 // slotOwners returns the index in nodes of the master serving each slot, as
 // the masters tell it, or -1.
 func slotOwners(nodes []clusterNode) []int {
-	owners := slices.Repeat([]int{-1}, clusterSlots)
+	owners := slices.Repeat([]int{-1}, slots.Count)
 	for i, node := range nodes {
 		if node.status == nil {
 			continue
 		}
-		for _, r := range node.status.Slots {
-			if first, last, ok := parseSlotRange(r); ok {
-				for s := first; s <= last && s < clusterSlots; s++ {
-					owners[s] = i
-				}
-			}
+		for s := range slots.All(node.status.Slots) {
+			owners[s] = i
 		}
 	}
 	return owners
-}
-
-// parseSlotRange parses a range as CLUSTER NODES lists it: "0-5460" or a
-// single slot, "12000".
-func parseSlotRange(r string) (first, last int, ok bool) {
-	start, end, found := strings.Cut(r, "-")
-	if !found {
-		end = start
-	}
-	first, err1 := strconv.Atoi(start)
-	last, err2 := strconv.Atoi(end)
-	return first, last, err1 == nil && err2 == nil && first >= 0 && last >= first
-}
-
-// countSlots counts the slots of ranges as CLUSTER NODES lists them: "0-5460"
-// or a single slot, "12000".
-func countSlots(ranges []string) int {
-	count := 0
-	for _, r := range ranges {
-		if first, last, ok := parseSlotRange(r); ok {
-			count += last - first + 1
-		}
-	}
-	return count
 }
