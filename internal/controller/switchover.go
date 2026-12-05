@@ -167,13 +167,7 @@ func (r *RedisInstanceReconciler) abortSwitchover(ctx context.Context, instance 
 }
 
 func (r *RedisInstanceReconciler) setSwitchoverCondition(instance *redisv1.RedisInstance, status metav1.ConditionStatus, reason, message string) {
-	meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
-		Type:               redisv1.ConditionSwitchover,
-		Status:             status,
-		Reason:             reason,
-		Message:            message,
-		ObservedGeneration: instance.Generation,
-	})
+	setInstanceCondition(instance, redisv1.ConditionSwitchover, status, reason, message)
 }
 
 // caughtUp reports whether the target holds every write of the fenced

@@ -10,7 +10,6 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -334,29 +333,21 @@ func (r *RedisInstanceReconciler) reconcileACLApplied(ctx context.Context, insta
 // in an Event what people must fix.
 func (r *RedisInstanceReconciler) setACLCondition(instance *redisv1.RedisInstance) {
 	acl := instance.Status.ACL
-	condition := metav1.Condition{Type: redisv1.ConditionACLReady, Status: metav1.ConditionFalse, ObservedGeneration: instance.Generation}
+	status, reason, message := metav1.ConditionFalse, "", ""
 	switch {
 	case acl.ExternalError != "":
-		condition.Reason = "InvalidExternalACL"
-		condition.Message = "The instances keep the users of the last good file. " + acl.ExternalError
-	case len(acl.Rejected) > 0:
-		refusals := make([]string, 0, len(acl.Rejected))
-		for _, name := range slices.Sorted(maps.Keys(acl.Rejected)) {
-			refusals = append(refusals, fmt.Sprintf("%s: %s", name, acl.Rejected[name]))
+		reason, message = "InvalidExternalACL", "The instances keep the users of the last good file. "+acl.ExternalError
+		if conditionChanged(instance.Status.Conditions, redisv1.ConditionACLReady, message) {
+			r.Recorder.Eventf(instance, nil, corev1.EventTypeWarning, "InvalidExternalACL", "Configure", message)
 		}
-		condition.Reason = reasonRejected
-		condition.Message = "Redis refused the rules of " + strings.Join(refusals, "; ")
+	case len(acl.Rejected) > 0:
+		reason, message = reasonRejected, "Redis refused the rules of "+refusals(acl.Rejected)
 	case !acl.Applied:
-		condition.Reason = "Pending"
-		condition.Message = "Waiting for the running instances to apply the users"
+		reason, message = "Pending", "Waiting for the running instances to apply the users"
 	default:
-		condition.Status, condition.Reason, condition.Message = metav1.ConditionTrue, reasonApplied, "Every running instance has the users"
+		status, reason, message = metav1.ConditionTrue, reasonApplied, "Every running instance has the users"
 	}
-	previous := meta.FindStatusCondition(instance.Status.Conditions, redisv1.ConditionACLReady)
-	if condition.Reason == "InvalidExternalACL" && (previous == nil || previous.Message != condition.Message) {
-		r.Recorder.Eventf(instance, nil, corev1.EventTypeWarning, "InvalidExternalACL", "Configure", condition.Message)
-	}
-	meta.SetStatusCondition(&instance.Status.Conditions, condition)
+	setInstanceCondition(instance, redisv1.ConditionACLReady, status, reason, message)
 }
 
 // instancesOfUser maps an event of a RedisUser to its RedisInstances.

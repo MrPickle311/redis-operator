@@ -66,25 +66,23 @@ func (r *RedisInstanceReconciler) reconcileConfig(ctx context.Context, instance 
 // setParametersCondition sets ParametersApplied. Turning False also emits a
 // Warning Event, once rather than on every reconcile.
 func (r *RedisInstanceReconciler) setParametersCondition(instance *redisv1.RedisInstance, rejected map[string]string) {
-	condition := metav1.Condition{
-		Type:               redisv1.ConditionParametersApplied,
-		Status:             metav1.ConditionTrue,
-		Reason:             reasonApplied,
-		Message:            "Every running instance has the configuration of spec.redis",
-		ObservedGeneration: instance.Generation,
+	if len(rejected) == 0 {
+		setInstanceCondition(instance, redisv1.ConditionParametersApplied, metav1.ConditionTrue, reasonApplied,
+			"Every running instance has the configuration of spec.redis")
+		return
 	}
-	if len(rejected) > 0 {
-		refusals := make([]string, 0, len(rejected))
-		for _, name := range slices.Sorted(maps.Keys(rejected)) {
-			refusals = append(refusals, fmt.Sprintf("%s: %s", name, rejected[name]))
-		}
-		condition.Status = metav1.ConditionFalse
-		condition.Reason = reasonRejected
-		condition.Message = "Redis refused " + strings.Join(refusals, "; ")
+	message := "Redis refused " + refusals(rejected)
+	if !meta.IsStatusConditionFalse(instance.Status.Conditions, redisv1.ConditionParametersApplied) {
+		r.Recorder.Eventf(instance, nil, corev1.EventTypeWarning, "ParametersRejected", "Configure", message)
+	}
+	setInstanceCondition(instance, redisv1.ConditionParametersApplied, metav1.ConditionFalse, reasonRejected, message)
+}
 
-		if !meta.IsStatusConditionFalse(instance.Status.Conditions, redisv1.ConditionParametersApplied) {
-			r.Recorder.Eventf(instance, nil, corev1.EventTypeWarning, "ParametersRejected", "Configure", condition.Message)
-		}
+// refusals lists what Redis refused, by name: "name: reason; ...".
+func refusals(rejected map[string]string) string {
+	lines := make([]string, 0, len(rejected))
+	for _, name := range slices.Sorted(maps.Keys(rejected)) {
+		lines = append(lines, fmt.Sprintf("%s: %s", name, rejected[name]))
 	}
-	meta.SetStatusCondition(&instance.Status.Conditions, condition)
+	return strings.Join(lines, "; ")
 }

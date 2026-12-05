@@ -359,44 +359,31 @@ func needsNewRedisCert(secret *corev1.Secret, ca pki.KeyPair, names []string, no
 // setTLSReadyCondition sets TLSReady to True. For a certificate from the CA
 // of the instance it warns once when that CA expires soon.
 func (r *RedisInstanceReconciler) setTLSReadyCondition(instance *redisv1.RedisInstance, ca pki.KeyPair, server serverCert) {
-	condition := metav1.Condition{
-		Type:               redisv1.ConditionTLSReady,
-		Status:             metav1.ConditionTrue,
-		Reason:             "Issued",
-		Message:            "The certificate of Redis is issued by the CA in " + instanceCASecretName(instance),
-		ObservedGeneration: instance.Generation,
-	}
+	reason, message := "Issued", "The certificate of Redis is issued by the CA in "+instanceCASecretName(instance)
 	if ref := instance.Spec.TLS.ServerSecretRef; ref != nil {
-		condition.Reason = "Validated"
-		condition.Message = fmt.Sprintf("The certificate of Redis comes from Secret %s", ref.Name)
+		reason, message = "Validated", fmt.Sprintf("The certificate of Redis comes from Secret %s", ref.Name)
 		if expires, err := pki.NotAfter(server.cert); err == nil {
-			condition.Message += ", valid until " + expires.Format(time.DateOnly)
+			message += ", valid until " + expires.Format(time.DateOnly)
 		}
 	} else if expires, err := pki.NotAfter(ca.CertPEM); err == nil && time.Until(expires) < caExpiryWarning {
-		condition.Reason = "CAExpiresSoon"
-		condition.Message = fmt.Sprintf("The CA in %s expires on %s; clients need a new ca.crt before then",
+		reason = "CAExpiresSoon"
+		message = fmt.Sprintf("The CA in %s expires on %s; clients need a new ca.crt before then",
 			instanceCASecretName(instance), expires.Format(time.DateOnly))
-		if previous := meta.FindStatusCondition(instance.Status.Conditions, redisv1.ConditionTLSReady); previous == nil || previous.Reason != condition.Reason {
-			r.Recorder.Eventf(instance, nil, corev1.EventTypeWarning, "CAExpiresSoon", "TLS", condition.Message)
+		if previous := meta.FindStatusCondition(instance.Status.Conditions, redisv1.ConditionTLSReady); previous == nil || previous.Reason != reason {
+			r.Recorder.Eventf(instance, nil, corev1.EventTypeWarning, "CAExpiresSoon", "TLS", message)
 		}
 	}
-	meta.SetStatusCondition(&instance.Status.Conditions, condition)
+	setInstanceCondition(instance, redisv1.ConditionTLSReady, metav1.ConditionTrue, reason, message)
 }
 
 // setTLSNotReady sets TLSReady to False with the problem, and emits a
 // Warning Event once, when the problem appears.
 func (r *RedisInstanceReconciler) setTLSNotReady(instance *redisv1.RedisInstance, problem string) {
-	condition := metav1.Condition{
-		Type:               redisv1.ConditionTLSReady,
-		Status:             metav1.ConditionFalse,
-		Reason:             "InvalidCertificate",
-		Message:            problem + "; Redis keeps the certificate it serves",
-		ObservedGeneration: instance.Generation,
+	message := problem + "; Redis keeps the certificate it serves"
+	if conditionChanged(instance.Status.Conditions, redisv1.ConditionTLSReady, message) {
+		r.Recorder.Eventf(instance, nil, corev1.EventTypeWarning, "InvalidCertificate", "TLS", message)
 	}
-	if previous := meta.FindStatusCondition(instance.Status.Conditions, redisv1.ConditionTLSReady); previous == nil || previous.Message != condition.Message {
-		r.Recorder.Eventf(instance, nil, corev1.EventTypeWarning, "InvalidCertificate", "TLS", condition.Message)
-	}
-	meta.SetStatusCondition(&instance.Status.Conditions, condition)
+	setInstanceCondition(instance, redisv1.ConditionTLSReady, metav1.ConditionFalse, "InvalidCertificate", message)
 }
 
 // instancesUsingSecret maps an event of a Secret of the user to the

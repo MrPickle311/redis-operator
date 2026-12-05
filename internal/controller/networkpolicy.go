@@ -89,20 +89,17 @@ func foreignPolicies(instance *redisv1.RedisInstance, policies []networkingv1.Ne
 // setNetworkPolicyCondition sets NetworkPolicyReady, and says in an Event
 // once per change which policies to remove.
 func (r *RedisInstanceReconciler) setNetworkPolicyCondition(instance *redisv1.RedisInstance, foreign []string) {
-	condition := metav1.Condition{
-		Type: redisv1.ConditionNetworkPolicyReady, Status: metav1.ConditionTrue, ObservedGeneration: instance.Generation,
-		Reason: reasonApplied, Message: "Only the NetworkPolicy of the operator lets traffic in to the instances",
+	if len(foreign) == 0 {
+		setInstanceCondition(instance, redisv1.ConditionNetworkPolicyReady, metav1.ConditionTrue, reasonApplied,
+			"Only the NetworkPolicy of the operator lets traffic in to the instances")
+		return
 	}
-	if len(foreign) > 0 {
-		condition.Status, condition.Reason = metav1.ConditionFalse, "ForeignPolicy"
-		condition.Message = fmt.Sprintf("The NetworkPolicies %s also select the instances and still apply, so more than "+
-			"spec.networkPolicy.allowFrom may reach them; remove them", strings.Join(foreign, ", "))
-		previous := meta.FindStatusCondition(instance.Status.Conditions, redisv1.ConditionNetworkPolicyReady)
-		if previous == nil || previous.Message != condition.Message {
-			r.Recorder.Eventf(instance, nil, corev1.EventTypeWarning, "ForeignNetworkPolicy", "Isolate", condition.Message)
-		}
+	message := fmt.Sprintf("The NetworkPolicies %s also select the instances and still apply, so more than "+
+		"spec.networkPolicy.allowFrom may reach them; remove them", strings.Join(foreign, ", "))
+	if conditionChanged(instance.Status.Conditions, redisv1.ConditionNetworkPolicyReady, message) {
+		r.Recorder.Eventf(instance, nil, corev1.EventTypeWarning, "ForeignNetworkPolicy", "Isolate", message)
 	}
-	meta.SetStatusCondition(&instance.Status.Conditions, condition)
+	setInstanceCondition(instance, redisv1.ConditionNetworkPolicyReady, metav1.ConditionFalse, "ForeignPolicy", message)
 }
 
 // instancesWithNetworkPolicy maps a NetworkPolicy to the instances of its

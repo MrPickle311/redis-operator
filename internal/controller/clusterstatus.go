@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"strings"
 
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	redisv1 "github.com/MrPickle311/redis-operator/api/v1"
@@ -87,11 +86,4 @@ func setWaiting(cluster *redisv1.RedisCluster, wait string) {
 	if m := cluster.Status.SlotMigration; m != nil {
 		setMigrating(cluster, metav1.ConditionTrue, "Waiting", fmt.Sprintf("%d slots to move; waiting for %s", m.SlotsToMove, wait))
 	}
-}
-
-// setClusterCondition sets a condition of the RedisCluster, for its generation.
-func setClusterCondition(cluster *redisv1.RedisCluster, conditionType string, status metav1.ConditionStatus, reason, message string) {
-	meta.SetStatusCondition(&cluster.Status.Conditions, metav1.Condition{
-		Type: conditionType, Status: status, Reason: reason, Message: message, ObservedGeneration: cluster.Generation,
-	})
 }

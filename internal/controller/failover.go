@@ -199,28 +199,17 @@ func (r *RedisInstanceReconciler) continueFailover(ctx context.Context, instance
 }
 
 func (r *RedisInstanceReconciler) setFailoverCondition(instance *redisv1.RedisInstance, status metav1.ConditionStatus, reason, message string) {
-	meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
-		Type:               redisv1.ConditionFailover,
-		Status:             status,
-		Reason:             reason,
-		Message:            message,
-		ObservedGeneration: instance.Generation,
-	})
+	setInstanceCondition(instance, redisv1.ConditionFailover, status, reason, message)
 }
 
 // setPrimaryAvailableCondition sets PrimaryAvailable. Its lastTransitionTime
 // is when the primary became unavailable, so the delay survives a restart of
 // the operator.
 func (r *RedisInstanceReconciler) setPrimaryAvailableCondition(instance *redisv1.RedisInstance, unavailable string) {
-	condition := metav1.Condition{
-		Type:               redisv1.ConditionPrimaryAvailable,
-		Status:             metav1.ConditionTrue,
-		Reason:             reasonReady,
-		Message:            "The primary " + instance.Status.CurrentPrimary + " is Ready",
-		ObservedGeneration: instance.Generation,
-	}
 	if unavailable != "" {
-		condition.Status, condition.Reason, condition.Message = metav1.ConditionFalse, "Unavailable", unavailable
+		setInstanceCondition(instance, redisv1.ConditionPrimaryAvailable, metav1.ConditionFalse, "Unavailable", unavailable)
+		return
 	}
-	meta.SetStatusCondition(&instance.Status.Conditions, condition)
+	setInstanceCondition(instance, redisv1.ConditionPrimaryAvailable, metav1.ConditionTrue, reasonReady,
+		"The primary "+instance.Status.CurrentPrimary+" is Ready")
 }

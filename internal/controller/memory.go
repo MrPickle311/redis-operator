@@ -23,22 +23,15 @@ func hasMemoryLimit(pod *corev1.Pod) bool {
 // grows until it is OOMKilled, so the condition turning False also emits a
 // Warning Event, once rather than on every reconcile.
 func (r *RedisInstanceReconciler) setMemoryLimitedCondition(instance *redisv1.RedisInstance, unlimited bool) {
-	condition := metav1.Condition{
-		Type:               redisv1.ConditionMemoryLimited,
-		Status:             metav1.ConditionTrue,
-		Reason:             "MemoryLimitSet",
-		Message:            "maxmemory is derived from the memory limit",
-		ObservedGeneration: instance.Generation,
+	if !unlimited {
+		setInstanceCondition(instance, redisv1.ConditionMemoryLimited, metav1.ConditionTrue, "MemoryLimitSet",
+			"maxmemory is derived from the memory limit")
+		return
 	}
-	if unlimited {
-		condition.Status = metav1.ConditionFalse
-		condition.Reason = "MemoryLimitMissing"
-		condition.Message = "The redis container has no memory limit, so Redis runs without maxmemory " +
-			"and may be OOMKilled; set spec.resources.limits.memory"
-
-		if !meta.IsStatusConditionFalse(instance.Status.Conditions, redisv1.ConditionMemoryLimited) {
-			r.Recorder.Eventf(instance, nil, corev1.EventTypeWarning, condition.Reason, "Reconcile", condition.Message)
-		}
+	message := "The redis container has no memory limit, so Redis runs without maxmemory " +
+		"and may be OOMKilled; set spec.resources.limits.memory"
+	if !meta.IsStatusConditionFalse(instance.Status.Conditions, redisv1.ConditionMemoryLimited) {
+		r.Recorder.Eventf(instance, nil, corev1.EventTypeWarning, "MemoryLimitMissing", "Reconcile", message)
 	}
-	meta.SetStatusCondition(&instance.Status.Conditions, condition)
+	setInstanceCondition(instance, redisv1.ConditionMemoryLimited, metav1.ConditionFalse, "MemoryLimitMissing", message)
 }

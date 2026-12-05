@@ -31,7 +31,6 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -354,19 +353,12 @@ func setVolumeState(vol *redisv1.VolumeStatus, state redisv1.VolumeState, messag
 // setStorageReadyCondition sets StorageReady: True when every instance has a
 // Ready volume, otherwise False with the problems in the message.
 func setStorageReadyCondition(instance *redisv1.RedisInstance, problems []string) {
-	condition := metav1.Condition{
-		Type:               redisv1.ConditionStorageReady,
-		Status:             metav1.ConditionTrue,
-		Reason:             "VolumesReady",
-		Message:            "Every instance has its volume",
-		ObservedGeneration: instance.Generation,
-	}
 	if len(problems) > 0 {
-		condition.Status = metav1.ConditionFalse
-		condition.Reason = "VolumeUnavailable"
-		condition.Message = strings.Join(problems, "; ")
+		setInstanceCondition(instance, redisv1.ConditionStorageReady, metav1.ConditionFalse, "VolumeUnavailable",
+			strings.Join(problems, "; "))
+		return
 	}
-	meta.SetStatusCondition(&instance.Status.Conditions, condition)
+	setInstanceCondition(instance, redisv1.ConditionStorageReady, metav1.ConditionTrue, "VolumesReady", "Every instance has its volume")
 }
 
 // getPVC returns the PVC, or nil when it does not exist.
