@@ -58,7 +58,7 @@ func (r *RedisClusterReconciler) moveSlots(ctx context.Context, cluster *redisv1
 		plan := planSlots(t, cluster.Spec.Shards)
 		if plan.balanced() {
 			cluster.Status.SlotMigration = nil
-			setMigrating(cluster, metav1.ConditionFalse, "Balanced", "Every shard serves its share of the slots")
+			setMigrating(cluster, metav1.ConditionFalse, reasonBalanced, "Every shard serves its share of the slots")
 			return t
 		}
 		// The count stays as it was while a node does not answer.
@@ -96,7 +96,7 @@ func (r *RedisClusterReconciler) moveSlots(ctx context.Context, cluster *redisv1
 // logged, and the next reconcile tries again.
 func recordMoveError(ctx context.Context, cluster *redisv1.RedisCluster, move slotMove, err error) {
 	if errors.Is(err, imapi.ErrBusyKey) {
-		setMigrating(cluster, metav1.ConditionFalse, "Blocked", fmt.Sprintf("Moving slot %d from %s to %s "+
+		setMigrating(cluster, metav1.ConditionFalse, reasonBlocked, fmt.Sprintf("Moving slot %d from %s to %s "+
 			"stopped: %s; delete the key on one of them", move.slot, move.from.pod, move.to.pod, err))
 		return
 	}

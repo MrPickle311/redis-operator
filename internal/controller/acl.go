@@ -343,7 +343,7 @@ func (r *RedisInstanceReconciler) setACLCondition(instance *redisv1.RedisInstanc
 	case len(acl.Rejected) > 0:
 		reason, message = reasonRejected, "Redis refused the rules of "+refusals(acl.Rejected)
 	case !acl.Applied:
-		reason, message = "Pending", "Waiting for the running instances to apply the users"
+		reason, message = reasonPending, "Waiting for the running instances to apply the users"
 	default:
 		status, reason, message = metav1.ConditionTrue, reasonApplied, "Every running instance has the users"
 	}

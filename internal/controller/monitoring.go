@@ -279,6 +279,32 @@ type logged struct {
 	at   time.Time
 }
 
+// The kinds and outcomes of the lines "Finished <kind>". The dashboards, see
+// hack/dashboards.py, match them by their text.
+const (
+	opSwitchover     = "switchover"
+	opFailover       = "failover"
+	opSafeStart      = "safe start"
+	opRollingUpdate  = "rolling update"
+	opScaleUp        = "scale up"
+	opScaleDown      = "scale down"
+	opConfiguration  = "configuration"
+	opCertificate    = "certificate"
+	opVolumeReplaced = "volume replaced"
+	opRecreate       = "recreate"
+
+	outcomeCompleted   = "completed"
+	outcomeFailed      = "failed"
+	outcomeRejected    = "rejected"
+	outcomeInterrupted = "interrupted"
+	outcomeApproved    = "approved"
+	outcomeApplied     = "applied"
+	outcomeIssued      = "issued"
+	outcomeUpdated     = "updated"
+	// outcomeFailover ends a safe start whose primary was failed over.
+	outcomeFailover = "failover"
+)
+
 // endOperation measures an operation that ends now with outcome (completed,
 // rejected, failed, interrupted, approved, ...), so call it before its
 // condition changes; the func it returns logs it as one line, "Finished
@@ -300,7 +326,7 @@ func endOperation(instance *redisv1.RedisInstance, kind, outcome, key, condition
 	}
 	values = append(values, labelKind, kind, "outcome", outcome, "epoch", instance.Status.PrimaryEpoch,
 		"startMs", start.UnixMilli(), "endMs", end.UnixMilli(), "durationMs", end.Sub(start).Milliseconds())
-	if c := meta.FindStatusCondition(instance.Status.Conditions, redisv1.ConditionPrimaryAvailable); (kind == "failover" || kind == "safe start") &&
+	if c := meta.FindStatusCondition(instance.Status.Conditions, redisv1.ConditionPrimaryAvailable); (kind == opFailover || kind == opSafeStart) &&
 		c != nil && c.Status == metav1.ConditionFalse {
 		values = append(values, "downMs", end.Sub(c.LastTransitionTime.Time).Milliseconds())
 	}
@@ -350,7 +376,7 @@ func endVolumeOperations(ctx context.Context, instance *redisv1.RedisInstance, r
 		volumeOps.Delete(key)
 		op, end := v.(volumeOp), time.Now()
 		logf.FromContext(ctx).Info("Finished "+op.kind, "to", instancePodName(instance, vol.Ordinal), "pvc", vol.ClaimName,
-			"reason", op.reason, "kind", op.kind, "outcome", "completed", "epoch", instance.Status.PrimaryEpoch,
+			"reason", op.reason, "kind", op.kind, "outcome", outcomeCompleted, "epoch", instance.Status.PrimaryEpoch,
 			"startMs", op.start.UnixMilli(), "endMs", end.UnixMilli(), "durationMs", end.Sub(op.start).Milliseconds())
 	}
 }
@@ -358,6 +384,13 @@ func endVolumeOperations(ctx context.Context, instance *redisv1.RedisInstance, r
 // lastInstances holds the spec.instances this process saw last, by
 // namespace/name, to tell a change of it.
 var lastInstances sync.Map
+
+// The keys of operationStarts for the scaling of an instance: when it started
+// and whether it is opScaleUp or opScaleDown.
+const (
+	scaleKey     = "scale"
+	scaleKindKey = "scale-kind"
+)
 
 // startScaling notes a change of spec.instances as the start of a scale-up
 // or scale-down. It runs first in a reconcile, before any early return, as
@@ -380,22 +413,22 @@ func startScaling(ctx context.Context, instance *redisv1.RedisInstance) {
 	if prev.(int32) == to {
 		return
 	}
-	if running, ok := operationStarts.LoadAndDelete(operationKey(instance, "scale-kind")); ok {
-		endOperation(instance, running.(string), "interrupted", "scale", "", "reason", "spec.instances changed again")(ctx)
+	if running, ok := operationStarts.LoadAndDelete(operationKey(instance, scaleKindKey)); ok {
+		endOperation(instance, running.(string), outcomeInterrupted, scaleKey, "", "reason", "spec.instances changed again")(ctx)
 	}
-	kind := "scale up"
+	kind := opScaleUp
 	if to < prev.(int32) {
-		kind = "scale down"
+		kind = opScaleDown
 	}
-	startOperation(instance, "scale", fmt.Sprintf("spec.instances %d -> %d", prev.(int32), to))
-	operationStarts.Store(operationKey(instance, "scale-kind"), kind)
+	startOperation(instance, scaleKey, fmt.Sprintf("spec.instances %d -> %d", prev.(int32), to))
+	operationStarts.Store(operationKey(instance, scaleKindKey), kind)
 	logf.FromContext(ctx).Info("Started "+kind, "from", prev, "to", to)
 }
 
 // endScaling ends a scale-up once every instance is Ready, a scale-down once
 // no instance above the count has a volume (an external one stays, Detached).
 func endScaling(ctx context.Context, instance *redisv1.RedisInstance, readyCount int32) {
-	kind, running := operationStarts.Load(operationKey(instance, "scale-kind"))
+	kind, running := operationStarts.Load(operationKey(instance, scaleKindKey))
 	if !running {
 		return
 	}
@@ -404,7 +437,7 @@ func endScaling(ctx context.Context, instance *redisv1.RedisInstance, readyCount
 		above = above || vol.Ordinal >= to && vol.State != redisv1.VolumeDetached
 	}
 	if readyCount == to && !above {
-		operationStarts.Delete(operationKey(instance, "scale-kind"))
-		endOperation(instance, kind.(string), "completed", "scale", "", "to", fmt.Sprintf("%d instances", to))(ctx)
+		operationStarts.Delete(operationKey(instance, scaleKindKey))
+		endOperation(instance, kind.(string), outcomeCompleted, scaleKey, "", "to", fmt.Sprintf("%d instances", to))(ctx)
 	}
 }

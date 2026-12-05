@@ -12,6 +12,15 @@ const (
 	reasonReady    = "Ready"
 	reasonApplied  = "Applied"
 	reasonRejected = "Rejected"
+	reasonPending  = "Pending"
+	// Of the Switchover and Failover conditions; reasonFailed is read too,
+	// see updatePrimary.
+	reasonInProgress = "InProgress"
+	reasonCompleted  = "Completed"
+	reasonFailed     = "Failed"
+	// Of the Migrating condition of a RedisCluster.
+	reasonBalanced = "Balanced"
+	reasonBlocked  = "Blocked"
 )
 
 // Labels set on every Pod. Services select Pods by them, and users can rely on

@@ -142,7 +142,7 @@ func bestCandidate(candidates []candidate) (int32, bool) {
 // primary is the one that failed.
 func (r *RedisInstanceReconciler) startFailover(ctx context.Context, instance *redisv1.RedisInstance, target, reason string) error {
 	if instance.Status.TargetPrimary != "" {
-		endOperation(instance, "switchover", "interrupted", instance.Status.TargetPrimary, redisv1.ConditionSwitchover,
+		endOperation(instance, opSwitchover, outcomeInterrupted, instance.Status.TargetPrimary, redisv1.ConditionSwitchover,
 			"from", instance.Status.CurrentPrimary, "to", instance.Status.TargetPrimary,
 			"reason", "the primary failed during the switchover")(ctx)
 		r.setSwitchoverCondition(instance, metav1.ConditionFalse, "Interrupted", "The primary failed during the switchover")
@@ -150,7 +150,7 @@ func (r *RedisInstanceReconciler) startFailover(ctx context.Context, instance *r
 	from := instance.Status.CurrentPrimary
 	instance.Status.TargetPrimary = target
 	instance.Status.PrimaryEpoch++
-	r.setFailoverCondition(instance, metav1.ConditionTrue, "InProgress",
+	r.setFailoverCondition(instance, metav1.ConditionTrue, reasonInProgress,
 		fmt.Sprintf("Promoting %s: %s", target, reason))
 	if err := r.Status().Update(ctx, instance); err != nil {
 		return err
@@ -182,12 +182,12 @@ func (r *RedisInstanceReconciler) continueFailover(ctx context.Context, instance
 	if _, err := r.InstanceManager.Promote(ctx, podFQDN(instance, targetOrdinal), epoch); err != nil {
 		return err
 	}
-	logCompleted := endOperation(instance, "failover", "completed", to, redisv1.ConditionFailover, "from", from, "to", to)
+	logCompleted := endOperation(instance, opFailover, outcomeCompleted, to, redisv1.ConditionFailover, "from", from, "to", to)
 	instance.Status.CurrentPrimary = to
 	instance.Status.TargetPrimary = ""
 	// The reason of the failover stays, after "Promoting <target>: ".
 	_, reason, _ := strings.Cut(meta.FindStatusCondition(instance.Status.Conditions, redisv1.ConditionFailover).Message, ": ")
-	r.setFailoverCondition(instance, metav1.ConditionFalse, "Completed",
+	r.setFailoverCondition(instance, metav1.ConditionFalse, reasonCompleted,
 		fmt.Sprintf("Promoted %s in place of %s: %s", to, from, reason))
 	if err := r.Status().Update(ctx, instance); err != nil {
 		return err

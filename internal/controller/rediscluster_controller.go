@@ -19,7 +19,6 @@ package controller
 import (
 	"context"
 	"fmt"
-	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -164,11 +163,11 @@ func (r *RedisClusterReconciler) runClusterActions(ctx context.Context, actions 
 func (r *RedisClusterReconciler) recordMigratingEvent(cluster *redisv1.RedisCluster, oldStatus *redisv1.RedisClusterStatus) {
 	before := meta.FindStatusCondition(oldStatus.Conditions, redisv1.ConditionMigrating)
 	now := meta.FindStatusCondition(cluster.Status.Conditions, redisv1.ConditionMigrating)
-	if now == nil || (before == nil && now.Reason == "Balanced") || (before != nil && before.Reason == now.Reason) {
+	if now == nil || (before == nil && now.Reason == reasonBalanced) || (before != nil && before.Reason == now.Reason) {
 		return
 	}
 	eventType := corev1.EventTypeNormal
-	if now.Reason == "Blocked" {
+	if now.Reason == reasonBlocked {
 		eventType = corev1.EventTypeWarning
 	}
 	r.Recorder.Eventf(cluster, nil, eventType, "Resharding"+now.Reason, "Reshard", "%s", now.Message)
@@ -182,9 +181,9 @@ func clusterRequeue(cluster *redisv1.RedisCluster, building bool) ctrl.Result {
 	case cluster.Status.SlotMigration != nil:
 		return ctrl.Result{RequeueAfter: reshardRequeue}
 	case building || !meta.IsStatusConditionTrue(cluster.Status.Conditions, redisv1.ConditionReady):
-		return ctrl.Result{RequeueAfter: 5 * time.Second}
+		return ctrl.Result{RequeueAfter: requeueSoon}
 	}
-	return ctrl.Result{RequeueAfter: 30 * time.Second}
+	return ctrl.Result{RequeueAfter: clusterResyncInterval}
 }
 
 // shardName returns the RedisInstance of the shard.

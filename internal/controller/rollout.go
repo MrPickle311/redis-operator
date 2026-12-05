@@ -64,7 +64,7 @@ func (r *RedisInstanceReconciler) reconcileRollout(ctx context.Context, instance
 		if !allReady {
 			return rolloutSettleTime, nil
 		}
-		endOperation(instance, "rolling update", "completed", rollingUpdateKey, "")(ctx)
+		endOperation(instance, opRollingUpdate, outcomeCompleted, rollingUpdateKey, "")(ctx)
 	}
 	if len(outdated) == 0 || !allReady || instance.Status.TargetPrimary != "" {
 		return 0, nil
@@ -98,7 +98,7 @@ func (r *RedisInstanceReconciler) updatePrimary(ctx context.Context, instance *r
 		// No replica can take over: clients wait until the new Pod is up.
 		return 0, r.replacePod(ctx, instance, primary)
 	}
-	if last := meta.FindStatusCondition(instance.Status.Conditions, redisv1.ConditionSwitchover); last != nil && last.Reason == "Failed" {
+	if last := meta.FindStatusCondition(instance.Status.Conditions, redisv1.ConditionSwitchover); last != nil && last.Reason == reasonFailed {
 		if wait := rolloutRetryDelay - time.Since(last.LastTransitionTime.Time); wait > 0 {
 			return wait, nil
 		}

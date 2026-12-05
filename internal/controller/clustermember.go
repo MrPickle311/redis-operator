@@ -109,7 +109,7 @@ func (r *RedisInstanceReconciler) startClusterFailover(ctx context.Context, inst
 		return err
 	}
 	instance.Status.TargetPrimary = target
-	r.setSwitchoverCondition(instance, metav1.ConditionTrue, "InProgress",
+	r.setSwitchoverCondition(instance, metav1.ConditionTrue, reasonInProgress,
 		fmt.Sprintf("Failing over from %s to %s", instance.Status.CurrentPrimary, target))
 	startOperation(instance, target, reason)
 	logf.FromContext(ctx).Info("Started cluster failover", "from", instance.Status.CurrentPrimary, "to", target)
@@ -134,9 +134,9 @@ func (r *RedisInstanceReconciler) finishClusterFailover(ctx context.Context, ins
 			_, rest, _ := strings.Cut(c.Message, "from ")
 			from, _, _ = strings.Cut(rest, " ")
 		}
-		endOperation(instance, "switchover", "completed", target, redisv1.ConditionSwitchover, "from", from, "to", target)(ctx)
+		endOperation(instance, opSwitchover, outcomeCompleted, target, redisv1.ConditionSwitchover, "from", from, "to", target)(ctx)
 		instance.Status.TargetPrimary = ""
-		r.setSwitchoverCondition(instance, metav1.ConditionFalse, "Completed", "The master moved to "+target)
+		r.setSwitchoverCondition(instance, metav1.ConditionFalse, reasonCompleted, "The master moved to "+target)
 		r.Recorder.Eventf(instance, nil, corev1.EventTypeNormal, "SwitchoverCompleted", "Switchover",
 			"Moved the master to %s", target)
 		return
@@ -145,9 +145,9 @@ func (r *RedisInstanceReconciler) finishClusterFailover(ctx context.Context, ins
 		time.Since(started.LastTransitionTime.Time) > switchoverTimeout {
 		instance.Status.TargetPrimary = ""
 		message := fmt.Sprintf("%s did not take over within %s", target, switchoverTimeout)
-		endOperation(instance, "switchover", "failed", target, redisv1.ConditionSwitchover,
+		endOperation(instance, opSwitchover, outcomeFailed, target, redisv1.ConditionSwitchover,
 			"from", instance.Status.CurrentPrimary, "to", target, "reason", message)(ctx)
-		r.setSwitchoverCondition(instance, metav1.ConditionFalse, "Failed", message)
+		r.setSwitchoverCondition(instance, metav1.ConditionFalse, reasonFailed, message)
 		r.Recorder.Eventf(instance, nil, corev1.EventTypeWarning, "SwitchoverFailed", "Switchover", message)
 	}
 }
@@ -221,8 +221,8 @@ func (r *RedisInstanceReconciler) reconcileShard(ctx context.Context, instance *
 		return ctrl.Result{}, err
 	}
 	if pending || len(pods.outdated) > 0 || instance.Status.TargetPrimary != "" {
-		return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
+		return ctrl.Result{RequeueAfter: requeueSoon}, nil
 	}
 	// Redis Cluster fails over on its own, without an event of Kubernetes.
-	return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
+	return ctrl.Result{RequeueAfter: clusterResyncInterval}, nil
 }

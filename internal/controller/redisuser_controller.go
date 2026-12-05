@@ -149,7 +149,7 @@ func (r *RedisUserReconciler) readyCondition(ctx context.Context, user *redisv1.
 		return metav1.Condition{}, err
 	}
 	if len(instances) == 0 {
-		return condition(metav1.ConditionFalse, "Pending", "Waiting for the shards of "+target), nil
+		return condition(metav1.ConditionFalse, reasonPending, "Waiting for the shards of "+target), nil
 	}
 	if conflict, err := firstConflict(ctx, r.Client, user, instances); err != nil || conflict != "" {
 		return condition(metav1.ConditionFalse, "Conflict", conflict+"; neither is applied"), err
@@ -193,7 +193,7 @@ func (r *RedisUserReconciler) notApplied(ctx context.Context, instances []redisv
 			return "", "", err
 		}
 		if !applied {
-			return "Pending", "Waiting for the instances of " + instance.Name + " to apply the user", nil
+			return reasonPending, "Waiting for the instances of " + instance.Name + " to apply the user", nil
 		}
 	}
 	return "", "", nil

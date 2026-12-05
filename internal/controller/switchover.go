@@ -120,7 +120,7 @@ func (r *RedisInstanceReconciler) switchoverRejection(ctx context.Context, insta
 func (r *RedisInstanceReconciler) startSwitchover(ctx context.Context, instance *redisv1.RedisInstance, target, reason string) error {
 	instance.Status.TargetPrimary = target
 	instance.Status.PrimaryEpoch++
-	r.setSwitchoverCondition(instance, metav1.ConditionTrue, "InProgress",
+	r.setSwitchoverCondition(instance, metav1.ConditionTrue, reasonInProgress,
 		fmt.Sprintf("Moving the primary from %s to %s", instance.Status.CurrentPrimary, target))
 	if err := r.Status().Update(ctx, instance); err != nil {
 		return err
@@ -134,7 +134,7 @@ func (r *RedisInstanceReconciler) startSwitchover(ctx context.Context, instance 
 // rejectSwitchover records a switchover to target that will not happen, and
 // why, in a Warning Event.
 func (r *RedisInstanceReconciler) rejectSwitchover(ctx context.Context, instance *redisv1.RedisInstance, target, reason string) {
-	endOperation(instance, "switchover", "rejected", "", "",
+	endOperation(instance, opSwitchover, outcomeRejected, "", "",
 		"from", instance.Status.CurrentPrimary, "to", target, "reason", reason)(ctx)
 	r.Recorder.Eventf(instance, nil, corev1.EventTypeWarning, "SwitchoverRejected", "Switchover",
 		"Cannot switch over to %s: %s", target, reason)
@@ -144,10 +144,10 @@ func (r *RedisInstanceReconciler) rejectSwitchover(ctx context.Context, instance
 // same reconcile then demotes the old primary, which also lifts its fence.
 func (r *RedisInstanceReconciler) finishSwitchover(ctx context.Context, instance *redisv1.RedisInstance) error {
 	from, to := instance.Status.CurrentPrimary, instance.Status.TargetPrimary
-	logCompleted := endOperation(instance, "switchover", "completed", to, redisv1.ConditionSwitchover, "from", from, "to", to)
+	logCompleted := endOperation(instance, opSwitchover, outcomeCompleted, to, redisv1.ConditionSwitchover, "from", from, "to", to)
 	instance.Status.CurrentPrimary = to
 	instance.Status.TargetPrimary = ""
-	r.setSwitchoverCondition(instance, metav1.ConditionFalse, "Completed", "The primary moved to "+to)
+	r.setSwitchoverCondition(instance, metav1.ConditionFalse, reasonCompleted, "The primary moved to "+to)
 	if err := r.Status().Update(ctx, instance); err != nil {
 		return err
 	}
@@ -167,9 +167,9 @@ func (r *RedisInstanceReconciler) abortSwitchover(ctx context.Context, instance 
 	target := instance.Status.TargetPrimary
 	instance.Status.TargetPrimary = ""
 	message := fmt.Sprintf("%s did not catch up with the primary within %s", target, switchoverTimeout)
-	logFailed := endOperation(instance, "switchover", "failed", target, redisv1.ConditionSwitchover,
+	logFailed := endOperation(instance, opSwitchover, outcomeFailed, target, redisv1.ConditionSwitchover,
 		"from", instance.Status.CurrentPrimary, "to", target, "reason", message)
-	r.setSwitchoverCondition(instance, metav1.ConditionFalse, "Failed", message)
+	r.setSwitchoverCondition(instance, metav1.ConditionFalse, reasonFailed, message)
 	if err := r.Status().Update(ctx, instance); err != nil {
 		return err
 	}

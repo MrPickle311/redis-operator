@@ -97,7 +97,7 @@ func (r *RedisInstanceReconciler) reconcileVolumeFailures(ctx context.Context, i
 	case switchOverPrimary:
 		return r.switchOverFailingPrimary(ctx, instance, ordinal)
 	case deleteReplicaPod:
-		startVolumeOperation(ctx, instance, ordinal, "volume replaced", "PVC "+claim+" is being deleted")
+		startVolumeOperation(ctx, instance, ordinal, opVolumeReplaced, "PVC "+claim+" is being deleted")
 		r.Recorder.Eventf(instance, nil, corev1.EventTypeWarning, "ReplicaVolumeFailing", "DeletePod",
 			"Deleting Pod %s: its PVC %s is being deleted, a new one follows", name, claim)
 		logger.Info("Deleting a replica whose PVC is being deleted", "pod", name, "pvc", claim)
@@ -111,7 +111,7 @@ func (r *RedisInstanceReconciler) reconcileVolumeFailures(ctx context.Context, i
 		r.Recorder.Eventf(instance, nil, corev1.EventTypeWarning, "ReplicaVolumeFailing", "Recreate",
 			"Recreating %s on a new generated PVC: %s", name, why)
 		logger.Info("Recreating a replica whose PVC lost its volume", "pod", name, "pvc", claim)
-		startVolumeOperation(ctx, instance, ordinal, "volume replaced", why)
+		startVolumeOperation(ctx, instance, ordinal, opVolumeReplaced, why)
 		if err := r.moveToNewVolume(ctx, instance, ordinal); err != nil {
 			return err
 		}

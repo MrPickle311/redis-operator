@@ -52,12 +52,12 @@ func (r *RedisInstanceReconciler) reconcileConfig(ctx context.Context, instance 
 		// A row of the operations for a change Redis took, or a refusal that is new.
 		if len(rejected) > 0 && (len(changed) > 0 || !wasRejected) {
 			c := meta.FindStatusCondition(instance.Status.Conditions, redisv1.ConditionParametersApplied)
-			endOperation(instance, "configuration", "rejected", "", "", "to", strings.Join(changed, ","), "reason", c.Message)(ctx)
+			endOperation(instance, opConfiguration, outcomeRejected, "", "", "to", strings.Join(changed, ","), "reason", c.Message)(ctx)
 		} else if len(changed) > 0 {
-			endOperation(instance, "configuration", "applied", "", "", "to", strings.Join(changed, ","),
+			endOperation(instance, opConfiguration, outcomeApplied, "", "", "to", strings.Join(changed, ","),
 				"reason", "CONFIG SET of spec.redis on the Pods")(ctx)
 		} else if wasRejected && len(rejected) == 0 {
-			endOperation(instance, "configuration", "applied", "", "", "reason", "the refused options are gone")(ctx)
+			endOperation(instance, opConfiguration, outcomeApplied, "", "", "reason", "the refused options are gone")(ctx)
 		}
 	}
 	return pending

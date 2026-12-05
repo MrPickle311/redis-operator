@@ -622,7 +622,7 @@ func (r *RedisInstanceReconciler) reconcileStandalone(ctx context.Context, insta
 		return ctrl.Result{RequeueAfter: retryFailover}, client.IgnoreNotFound(err)
 	}
 	if primaryPod.Status.PodIP == "" {
-		return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
+		return ctrl.Result{RequeueAfter: requeueSoon}, nil
 	}
 
 	pending := r.reconcileReplication(ctx, instance)
@@ -637,7 +637,7 @@ func (r *RedisInstanceReconciler) reconcileStandalone(ctx context.Context, insta
 		return ctrl.Result{}, err
 	}
 	if pending {
-		return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
+		return ctrl.Result{RequeueAfter: requeueSoon}, nil
 	}
 	return ctrl.Result{RequeueAfter: soonest(retryRollout, retryFailover)}, nil
 }
@@ -703,6 +703,15 @@ func (r *RedisInstanceReconciler) reconcileReplication(ctx context.Context, inst
 	}
 	return pending
 }
+
+// requeueSoon is how long a reconcile waits for something that is pending,
+// such as an Instance Manager that does not answer yet.
+const requeueSoon = 5 * time.Second
+
+// clusterResyncInterval is how often a RedisCluster and its shards are read
+// again while nothing is pending: Redis Cluster changes, e.g. fails over, on
+// its own, without an event of Kubernetes.
+const clusterResyncInterval = 30 * time.Second
 
 // soonest returns the shortest of the positive durations, or 0 for none.
 func soonest(durations ...time.Duration) time.Duration {
