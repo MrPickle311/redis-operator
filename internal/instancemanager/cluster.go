@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
+
+	"github.com/MrPickle311/redis-operator/internal/slots"
 )
 
 // clusterBusPort is where the nodes of a Redis Cluster talk to each other.
@@ -152,27 +154,11 @@ func addMove(moves map[int]string, number, id string) map[int]string {
 // slotOwner returns the ID of the node that serves slot, or "".
 func slotOwner(nodes []clusterNode, slot int) string {
 	for _, node := range nodes {
-		if slotInRanges(node.slots, slot) {
+		if slots.Contains(node.slots, slot) {
 			return node.id
 		}
 	}
 	return ""
-}
-
-// slotInRanges reports whether slot is in ranges like "0-5460" or "12000".
-func slotInRanges(ranges []string, slot int) bool {
-	for _, r := range ranges {
-		start, end, found := strings.Cut(r, "-")
-		if !found {
-			end = start
-		}
-		first, err1 := strconv.Atoi(start)
-		last, err2 := strconv.Atoi(end)
-		if err1 == nil && err2 == nil && first <= slot && slot <= last {
-			return true
-		}
-	}
-	return false
 }
 
 // myself returns the node of CLUSTER NODES that answered.
@@ -379,7 +365,7 @@ func clusterImporting(ctx context.Context, rdb *redis.Client, req ClusterRequest
 	if err != nil {
 		return false, err
 	}
-	if slotInRanges(status.Slots, req.Slot) || status.Importing[req.Slot] == req.NodeID {
+	if slots.Contains(status.Slots, req.Slot) || status.Importing[req.Slot] == req.NodeID {
 		return false, nil
 	}
 	return true, rdb.Do(ctx, "CLUSTER", "SETSLOT", req.Slot, "IMPORTING", req.NodeID).Err()
@@ -395,7 +381,7 @@ func clusterMigrate(ctx context.Context, rdb *redis.Client, req ClusterRequest, 
 	if err != nil {
 		return MigrateResponse{}, err
 	}
-	if !slotInRanges(status.Slots, req.Slot) {
+	if !slots.Contains(status.Slots, req.Slot) {
 		return MigrateResponse{Done: true}, nil
 	}
 	var response MigrateResponse

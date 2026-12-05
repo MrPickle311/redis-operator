@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
+
+	"github.com/MrPickle311/redis-operator/internal/slots"
 )
 
 func TestParseClusterNodes(t *testing.T) {
@@ -199,7 +201,7 @@ func TestSlotMigrationOnRedis(t *testing.T) {
 	if got := b.Get(ctx, "{m}:249").Val(); got != "249" {
 		t.Fatalf("b has {m}:249 = %q after the migration", got)
 	}
-	if s := status(a); len(s.Migrating) != 0 || slotInRanges(s.Slots, slot) {
+	if s := status(a); len(s.Migrating) != 0 || slots.Contains(s.Slots, slot) {
 		t.Fatalf("a still has slot %d: %+v", slot, s)
 	}
 	response, err = clusterMigrate(ctx, a, ClusterRequest{Slot: slot, Host: hostB, NodeID: idB}, time.Minute)
