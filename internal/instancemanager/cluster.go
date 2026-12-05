@@ -3,6 +3,7 @@ package instancemanager
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -86,6 +87,11 @@ type ClusterRequest struct {
 	// migrateBatch. A knob of the resharding-cost experiment.
 	Batch int `json:"batch,omitempty"`
 }
+
+// ErrBusyKey is returned by /cluster/migrate, as 409 Conflict, when a key of
+// the slot exists on the target already: MIGRATE overwrites nothing, so a
+// person has to delete one of the two.
+var ErrBusyKey = errors.New("BUSYKEY")
 
 // MigrateResponse is the answer of /cluster/migrate.
 type MigrateResponse struct {
@@ -253,6 +259,10 @@ func clusterHandlers(mux *http.ServeMux, rdb *redis.Client) {
 			mu.Lock()
 			defer mu.Unlock()
 			response, err := command(r.Context(), req)
+			if errors.Is(err, ErrBusyKey) {
+				http.Error(w, err.Error(), http.StatusConflict)
+				return
+			}
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusServiceUnavailable)
 				return
@@ -426,7 +436,7 @@ func clusterMigrate(ctx context.Context, rdb *redis.Client, req ClusterRequest, 
 			for _, key := range keys {
 				if err := migrate([]string{key}); err != nil {
 					if strings.Contains(err.Error(), "BUSYKEY") {
-						return response, fmt.Errorf("BUSYKEY: key %q of slot %d exists on the target already", key, req.Slot)
+						return response, fmt.Errorf("%w: key %q of slot %d exists on the target already", ErrBusyKey, key, req.Slot)
 					}
 					return response, err
 				}

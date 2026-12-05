@@ -2,6 +2,7 @@ package instancemanager
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"reflect"
@@ -224,7 +225,7 @@ func TestSlotMigrationOnRedis(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = clusterMigrate(ctx, a, ClusterRequest{Slot: busy, Host: hostB, NodeID: idB}, time.Minute)
-	if err == nil || !strings.Contains(err.Error(), `BUSYKEY: key "{n}:2"`) {
+	if !errors.Is(err, ErrBusyKey) || !strings.Contains(err.Error(), `BUSYKEY: key "{n}:2"`) {
 		t.Fatalf("clusterMigrate() onto a key of the target = %v, want BUSYKEY naming {n}:2", err)
 	}
 	if got := a.Get(ctx, "{n}:2").Val(); got != "on a" {

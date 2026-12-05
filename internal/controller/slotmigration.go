@@ -2,11 +2,11 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -97,14 +97,18 @@ func (r *RedisClusterReconciler) moveSlots(ctx context.Context, cluster *redisv1
 		setMigrating(cluster, metav1.ConditionTrue, "Moving",
 			fmt.Sprintf("Moving slot %d from %s to %s; %d slots to move", move.slot, move.from.pod, move.to.pod, plan.toMove))
 
-		if err := r.moveSlot(ctx, cluster, move, deadline); err != nil {
-			if strings.Contains(err.Error(), "BUSYKEY") {
+		done, err := r.moveSlot(ctx, cluster, move, deadline)
+		if err != nil {
+			if errors.Is(err, instancemanager.ErrBusyKey) {
 				setMigrating(cluster, metav1.ConditionFalse, "Blocked", fmt.Sprintf("Moving slot %d from %s to %s "+
 					"stopped: %s; delete the key on one of them", move.slot, move.from.pod, move.to.pod, err))
 			} else {
 				logf.FromContext(ctx).Error(err, "Failed to move slot", "slot", move.slot, "from", move.from.pod, "to", move.to.pod)
 			}
 			return t
+		}
+		if !done {
+			return t // the budget ran out; the next reconcile goes on with the slot
 		}
 		t = newTopology(r.refreshAfterMove(ctx, cluster, t.nodes, move, total), t.assigned)
 	}
@@ -131,36 +135,37 @@ func (r *RedisClusterReconciler) refreshAfterMove(ctx context.Context, cluster *
 // moveSlot moves the keys of the slot and hands it over: the target imports
 // it, the source sends its keys, and both take the new owner, the target
 // first. Each step does nothing when done already, so a move cut short by
-// the deadline, a restart or a failover goes on from where it is.
-func (r *RedisClusterReconciler) moveSlot(ctx context.Context, cluster *redisv1.RedisCluster, move slotMove, deadline time.Time) error {
+// the deadline, a restart or a failover goes on from where it is. It
+// reports whether the slot was handed over before the deadline.
+func (r *RedisClusterReconciler) moveSlot(ctx context.Context, cluster *redisv1.RedisCluster, move slotMove, deadline time.Time) (bool, error) {
 	im := r.InstanceManager
 	from, to := move.from, move.to
 	if _, err := im.Cluster(ctx, to.host, "importing",
 		instancemanager.ClusterRequest{Slot: move.slot, NodeID: from.status.NodeID}); err != nil {
-		return err
+		return false, err
 	}
 	for {
 		result, err := im.Migrate(ctx, from.host,
 			instancemanager.ClusterRequest{Slot: move.slot, NodeID: to.status.NodeID, Host: to.host, Batch: migrateBatchEnv})
 		if err != nil {
-			return err
+			return false, err
 		}
 		if result.Done {
 			break
 		}
 		if time.Now().After(deadline) {
-			return nil
+			return false, nil
 		}
 	}
 	for _, node := range []clusterNode{to, from} {
 		if _, err := im.Cluster(ctx, node.host, "setnode",
 			instancemanager.ClusterRequest{Slot: move.slot, NodeID: to.status.NodeID}); err != nil {
-			return err
+			return false, err
 		}
 	}
 	logf.FromContext(ctx).Info("Moved slot", "slot", move.slot, "from", from.pod, "to", to.pod)
 	slotsMovedTotal.WithLabelValues(cluster.Namespace, cluster.Name, strconv.Itoa(int(from.shard)), strconv.Itoa(int(to.shard))).Inc()
-	return nil
+	return true, nil
 }
 
 // removeDrainedShards deletes the RedisInstances of the shards from

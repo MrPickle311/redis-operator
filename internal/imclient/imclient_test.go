@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -99,6 +100,24 @@ func TestClusterSendsTheCommandAndItsRequest(t *testing.T) {
 	changed, err := client.Cluster(context.Background(), "localhost", "addslots", instancemanager.ClusterRequest{Slots: "0-5460"})
 	if err != nil || !changed || got.Slots != "0-5460" {
 		t.Errorf("Cluster() = %v, %v with request %+v, want changed and the slots sent", changed, err, got)
+	}
+}
+
+func TestMigrateTellsABusyKeyFromOtherErrors(t *testing.T) {
+	ca := mustCA(t)
+	code := http.StatusConflict
+	client := newTestClient(t, ca, startInstanceManager(t, ca, func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, `BUSYKEY: key "k" of slot 7 exists on the target already`, code)
+	}))
+
+	_, err := client.Migrate(context.Background(), "localhost", instancemanager.ClusterRequest{Slot: 7})
+	if !errors.Is(err, instancemanager.ErrBusyKey) || !strings.Contains(err.Error(), `409 Conflict: BUSYKEY: key "k"`) {
+		t.Errorf("Migrate() error = %v, want ErrBusyKey with the message of the Instance Manager", err)
+	}
+	code = http.StatusServiceUnavailable
+	if _, err := client.Migrate(context.Background(), "localhost", instancemanager.ClusterRequest{Slot: 7}); err == nil ||
+		errors.Is(err, instancemanager.ErrBusyKey) {
+		t.Errorf("Migrate() error = %v on a 503, want an error that is not ErrBusyKey", err)
 	}
 }
 

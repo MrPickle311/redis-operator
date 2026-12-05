@@ -110,12 +110,27 @@ func (c *Client) Cluster(ctx context.Context, host, command string, req instance
 }
 
 // Migrate runs POST /cluster/migrate on the master at host, which moves keys
-// of req.Slot to the master req.NodeID for a few seconds.
+// of req.Slot to the master req.NodeID for a few seconds. A key that exists
+// on the target already gives an error that is instancemanager.ErrBusyKey.
 func (c *Client) Migrate(ctx context.Context, host string, req instancemanager.ClusterRequest) (instancemanager.MigrateResponse, error) {
 	var resp instancemanager.MigrateResponse
 	err := c.do(ctx, http.MethodPost, host, "/cluster/migrate", req, &resp)
+	if status := (*statusError)(nil); errors.As(err, &status) && status.code == http.StatusConflict {
+		status.err = instancemanager.ErrBusyKey
+	}
 	return resp, err
 }
+
+// statusError is an answer of the Instance Manager other than 200 OK.
+type statusError struct {
+	code int
+	msg  string
+	// err is what the code means on the path, if anything.
+	err error
+}
+
+func (e *statusError) Error() string { return e.msg }
+func (e *statusError) Unwrap() error { return e.err }
 
 // do sends body as JSON, unless it is nil, and decodes the response into out.
 func (c *Client) do(ctx context.Context, method, host, path string, body, out any) error {
@@ -146,7 +161,7 @@ func (c *Client) do(ctx context.Context, method, host, path string, body, out an
 
 	if resp.StatusCode != http.StatusOK {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-		return fmt.Errorf("%s %s: %s: %s", method, url, resp.Status, bytes.TrimSpace(msg))
+		return &statusError{code: resp.StatusCode, msg: fmt.Sprintf("%s %s: %s: %s", method, url, resp.Status, bytes.TrimSpace(msg))}
 	}
 	return json.NewDecoder(resp.Body).Decode(out)
 }
