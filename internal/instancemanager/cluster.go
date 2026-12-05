@@ -177,13 +177,19 @@ func myself(nodes []clusterNode) (clusterNode, error) {
 	return clusterNode{}, fmt.Errorf("CLUSTER NODES lists no node flagged myself")
 }
 
-func readClusterStatus(ctx context.Context, rdb *redis.Client) (*ClusterStatus, error) {
+// readNodes reads CLUSTER NODES, with the node that answered.
+func readNodes(ctx context.Context, rdb *redis.Client) ([]clusterNode, clusterNode, error) {
 	text, err := rdb.ClusterNodes(ctx).Result()
 	if err != nil {
-		return nil, err
+		return nil, clusterNode{}, err
 	}
 	nodes := parseClusterNodes(text)
 	self, err := myself(nodes)
+	return nodes, self, err
+}
+
+func readClusterStatus(ctx context.Context, rdb *redis.Client) (*ClusterStatus, error) {
+	nodes, self, err := readNodes(ctx, rdb)
 	if err != nil {
 		return nil, err
 	}
@@ -192,7 +198,7 @@ func readClusterStatus(ctx context.Context, rdb *redis.Client) (*ClusterStatus, 
 		return nil, err
 	}
 	status := &ClusterStatus{NodeID: self.id, MasterID: self.master, Slots: self.slots,
-		Migrating: self.migrating, Importing: self.importing}
+		State: infoValue(info, "cluster_state"), Migrating: self.migrating, Importing: self.importing}
 	for _, node := range nodes {
 		if !slices.Contains(node.flags, "handshake") {
 			status.Nodes = append(status.Nodes, node.id)
@@ -202,11 +208,6 @@ func readClusterStatus(ctx context.Context, rdb *redis.Client) (*ClusterStatus, 
 		}
 		if slices.Contains(node.flags, "fail") || slices.Contains(node.flags, "fail?") {
 			status.Unreachable = append(status.Unreachable, node.id)
-		}
-	}
-	for line := range strings.Lines(info) {
-		if state, ok := strings.CutPrefix(strings.TrimSpace(line), "cluster_state:"); ok {
-			status.State = state
 		}
 	}
 	if master := slices.IndexFunc(nodes, func(n clusterNode) bool { return n.id == self.master }); master >= 0 {
@@ -294,12 +295,12 @@ func clusterMeet(ctx context.Context, rdb *redis.Client, req ClusterRequest) (bo
 	if err != nil {
 		return false, err
 	}
-	text, err := rdb.ClusterNodes(ctx).Result()
+	nodes, _, err := readNodes(ctx, rdb)
 	if err != nil {
 		return false, err
 	}
 	// The IP only: with TLS, CLUSTER NODES gives port 0.
-	if slices.ContainsFunc(parseClusterNodes(text), func(n clusterNode) bool { return nodeIP(n) == ips[0] }) {
+	if slices.ContainsFunc(nodes, func(n clusterNode) bool { return nodeIP(n) == ips[0] }) {
 		return false, nil
 	}
 	return true, rdb.ClusterMeet(ctx, ips[0], strconv.Itoa(redisPort)).Err()
@@ -392,39 +393,22 @@ func clusterImporting(ctx context.Context, rdb *redis.Client, req ClusterRequest
 // lose them. A key that exists on the target already stops it: overwriting it
 // could lose the newer of the two, so a person decides.
 func clusterMigrate(ctx context.Context, rdb *redis.Client, req ClusterRequest, budget time.Duration) (MigrateResponse, error) {
-	status, err := readClusterStatus(ctx, rdb)
+	nodes, self, err := readNodes(ctx, rdb)
 	if err != nil {
 		return MigrateResponse{}, err
 	}
-	if !slots.Contains(status.Slots, req.Slot) {
-		text, err := rdb.ClusterNodes(ctx).Result()
-		if err != nil {
-			return MigrateResponse{}, err
-		}
-		if owner := slotOwner(parseClusterNodes(text), req.Slot); owner != req.NodeID {
+	if !slots.Contains(self.slots, req.Slot) {
+		if owner := slotOwner(nodes, req.Slot); owner != req.NodeID {
 			return MigrateResponse{}, fmt.Errorf("slot %d is served by %q, neither this node nor the target", req.Slot, owner)
 		}
 		return MigrateResponse{Done: true}, nil
 	}
 	var response MigrateResponse
-	if status.Migrating[req.Slot] != req.NodeID {
+	if self.migrating[req.Slot] != req.NodeID {
 		if err := rdb.Do(ctx, "CLUSTER", "SETSLOT", req.Slot, "MIGRATING", req.NodeID).Err(); err != nil {
 			return response, err
 		}
 		response.Changed = true
-	}
-	// The target knows the user this node runs as: one Secret for the cluster.
-	var auth []any
-	if opts := rdb.Options(); opts.Password != "" {
-		auth = []any{"AUTH2", opts.Username, opts.Password}
-	}
-	migrate := func(keys []string) error {
-		args := append([]any{"MIGRATE", req.Host, redisPort, "", 0, 5000}, auth...)
-		args = append(args, "KEYS")
-		for _, key := range keys {
-			args = append(args, key)
-		}
-		return rdb.Do(ctx, args...).Err()
 	}
 	deadline := time.Now().Add(budget)
 	for time.Now().Before(deadline) {
@@ -436,35 +420,52 @@ func clusterMigrate(ctx context.Context, rdb *redis.Client, req ClusterRequest, 
 			response.Done = true
 			return response, nil
 		}
-		if err := migrate(keys); err != nil {
-			if !strings.Contains(err.Error(), "BUSYKEY") {
-				return response, err
-			}
-			// Move them one by one to name the key.
-			for _, key := range keys {
-				if err := migrate([]string{key}); err != nil {
-					if strings.Contains(err.Error(), "BUSYKEY") {
-						return response, fmt.Errorf("%w: key %q of slot %d exists on the target already", ErrBusyKey, key, req.Slot)
-					}
-					return response, err
-				}
-			}
+		if err := migrateKeys(ctx, rdb, req, keys); err != nil {
+			return response, err
 		}
 		response.Changed = true
 	}
 	return response, nil
 }
 
+// migrateKeys sends keys of req.Slot to the target with one MIGRATE. A key
+// the target has already fails them all with BUSYKEY; then they go one by
+// one, to name the key.
+func migrateKeys(ctx context.Context, rdb *redis.Client, req ClusterRequest, keys []string) error {
+	if err := migrate(ctx, rdb, req.Host, keys); !isBusyKey(err) {
+		return err
+	}
+	for _, key := range keys {
+		if err := migrate(ctx, rdb, req.Host, []string{key}); isBusyKey(err) {
+			return fmt.Errorf("%w: key %q of slot %d exists on the target already", ErrBusyKey, key, req.Slot)
+		} else if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// migrate runs MIGRATE of keys to the node at host, logged in as this node
+// is: the target knows the user, as the cluster has one Secret.
+func migrate(ctx context.Context, rdb *redis.Client, host string, keys []string) error {
+	args := []any{"MIGRATE", host, redisPort, "", 0, 5000}
+	if opts := rdb.Options(); opts.Password != "" {
+		args = append(args, "AUTH2", opts.Username, opts.Password)
+	}
+	args = append(args, "KEYS")
+	for _, key := range keys {
+		args = append(args, key)
+	}
+	return rdb.Do(ctx, args...).Err()
+}
+
+func isBusyKey(err error) bool { return err != nil && strings.Contains(err.Error(), "BUSYKEY") }
+
 // clusterSetNode hands req.Slot to the master req.NodeID: on the target it
 // ends the import, on the source, emptied by /cluster/migrate, it ends the
 // migration, and the other masters learn it sooner than by gossip.
 func clusterSetNode(ctx context.Context, rdb *redis.Client, req ClusterRequest) (bool, error) {
-	text, err := rdb.ClusterNodes(ctx).Result()
-	if err != nil {
-		return false, err
-	}
-	nodes := parseClusterNodes(text)
-	self, err := myself(nodes)
+	nodes, self, err := readNodes(ctx, rdb)
 	if err != nil {
 		return false, err
 	}
