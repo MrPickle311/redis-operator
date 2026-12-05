@@ -14,7 +14,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	redisv1 "github.com/MrPickle311/redis-operator/api/v1"
-	"github.com/MrPickle311/redis-operator/internal/instancemanager"
+	"github.com/MrPickle311/redis-operator/internal/imapi"
 )
 
 // reshardBudget is how long one reconcile moves slots. Short, as the status,
@@ -95,7 +95,7 @@ func (r *RedisClusterReconciler) moveSlots(ctx context.Context, cluster *redisv1
 // the resharding until a person deletes one, see Blocked; anything else is
 // logged, and the next reconcile tries again.
 func recordMoveError(ctx context.Context, cluster *redisv1.RedisCluster, move slotMove, err error) {
-	if errors.Is(err, instancemanager.ErrBusyKey) {
+	if errors.Is(err, imapi.ErrBusyKey) {
 		setMigrating(cluster, metav1.ConditionFalse, "Blocked", fmt.Sprintf("Moving slot %d from %s to %s "+
 			"stopped: %s; delete the key on one of them", move.slot, move.from.pod, move.to.pod, err))
 		return
@@ -126,13 +126,13 @@ func (r *RedisClusterReconciler) refreshAfterMove(ctx context.Context, cluster *
 func (r *RedisClusterReconciler) moveSlot(ctx context.Context, cluster *redisv1.RedisCluster, move slotMove, deadline time.Time) (bool, error) {
 	im := r.InstanceManager
 	from, to := move.from, move.to
-	if _, err := im.Cluster(ctx, to.host, "importing",
-		instancemanager.ClusterRequest{Slot: move.slot, NodeID: from.status.NodeID}); err != nil {
+	if _, err := im.Cluster(ctx, to.host, imapi.ClusterImporting,
+		imapi.ClusterRequest{Slot: move.slot, NodeID: from.status.NodeID}); err != nil {
 		return false, err
 	}
 	for {
 		result, err := im.Migrate(ctx, from.host,
-			instancemanager.ClusterRequest{Slot: move.slot, NodeID: to.status.NodeID, Host: to.host})
+			imapi.ClusterRequest{Slot: move.slot, NodeID: to.status.NodeID, Host: to.host})
 		if err != nil {
 			return false, err
 		}
@@ -144,8 +144,8 @@ func (r *RedisClusterReconciler) moveSlot(ctx context.Context, cluster *redisv1.
 		}
 	}
 	for _, node := range []clusterNode{to, from} {
-		if _, err := im.Cluster(ctx, node.host, "setnode",
-			instancemanager.ClusterRequest{Slot: move.slot, NodeID: to.status.NodeID}); err != nil {
+		if _, err := im.Cluster(ctx, node.host, imapi.ClusterSetNode,
+			imapi.ClusterRequest{Slot: move.slot, NodeID: to.status.NodeID}); err != nil {
 			return false, err
 		}
 	}

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MrPickle311/redis-operator/internal/imapi"
 	"github.com/MrPickle311/redis-operator/internal/pki"
 )
 
@@ -29,11 +30,11 @@ func TestStatusAPIAcceptsOnlyTheOperator(t *testing.T) {
 		clientCert *pki.KeyPair
 		wantOK     bool
 	}{
-		{"the operator", mustClientCert(t, ca, OperatorCommonName), true},
+		{"the operator", mustClientCert(t, ca, imapi.OperatorCommonName), true},
 		{"a client without a certificate", nil, false},
 		{"another client of the same CA", mustClientCert(t, ca, "intruder"), false},
 		{"an instance with its server certificate", &serverCert, false},
-		{"the operator name signed by another CA", mustClientCert(t, otherCA, OperatorCommonName), false},
+		{"the operator name signed by another CA", mustClientCert(t, otherCA, imapi.OperatorCommonName), false},
 	}
 
 	for _, tt := range tests {
@@ -54,7 +55,7 @@ func TestStatusAPIServesARenewedCertificateWithoutRestart(t *testing.T) {
 	dir := t.TempDir()
 	writeServerCert(t, dir, ca)
 	srv := startStatusServer(t, dir)
-	client := newClient(t, ca, mustClientCert(t, ca, OperatorCommonName))
+	client := newClient(t, ca, mustClientCert(t, ca, imapi.OperatorCommonName))
 	client.Transport.(*http.Transport).DisableKeepAlives = true // a new handshake per request
 
 	before := servedSerial(t, client, srv.URL)
@@ -85,13 +86,13 @@ func TestParseStatus(t *testing.T) {
 	tests := []struct {
 		name        string
 		replication map[string]string
-		want        InstanceStatus
+		want        imapi.InstanceStatus
 		wantErr     bool
 	}{
 		{
 			name:        "primary",
 			replication: map[string]string{"role": "master", "master_replid": "abc", "master_repl_offset": "1500"},
-			want:        InstanceStatus{Role: "master", ReplID: "abc", Offset: 1500},
+			want:        imapi.InstanceStatus{Role: "master", ReplID: "abc", Offset: 1500},
 		},
 		{
 			name: "replica",
@@ -99,7 +100,7 @@ func TestParseStatus(t *testing.T) {
 				"role": "slave", "master_host": "cache-0.cache-hl.prod.svc", "master_port": "6379",
 				"master_replid": "abc", "master_repl_offset": "1490",
 			},
-			want: InstanceStatus{Role: "slave", MasterHost: "cache-0.cache-hl.prod.svc", MasterPort: 6379, ReplID: "abc", Offset: 1490},
+			want: imapi.InstanceStatus{Role: "slave", MasterHost: "cache-0.cache-hl.prod.svc", MasterPort: 6379, ReplID: "abc", Offset: 1490},
 		},
 		{name: "bad port", replication: map[string]string{"role": "slave", "master_port": "x"}, wantErr: true},
 		{name: "bad offset", replication: map[string]string{"role": "master", "master_repl_offset": "x"}, wantErr: true},

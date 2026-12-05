@@ -10,12 +10,12 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	redisv1 "github.com/MrPickle311/redis-operator/api/v1"
-	"github.com/MrPickle311/redis-operator/internal/instancemanager"
+	"github.com/MrPickle311/redis-operator/internal/imapi"
 )
 
 func TestBestCandidate(t *testing.T) {
 	replica := func(ordinal int32, offset int64) candidate {
-		return candidate{ordinal: ordinal, status: instancemanager.InstanceStatus{Role: "slave", ReplID: "a", Offset: offset}}
+		return candidate{ordinal: ordinal, status: imapi.InstanceStatus{Role: "slave", ReplID: "a", Offset: offset}}
 	}
 	tests := []struct {
 		name       string

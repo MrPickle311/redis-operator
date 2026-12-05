@@ -4,7 +4,7 @@ import (
 	"fmt"
 
 	redisv1 "github.com/MrPickle311/redis-operator/api/v1"
-	"github.com/MrPickle311/redis-operator/internal/instancemanager"
+	"github.com/MrPickle311/redis-operator/internal/imapi"
 )
 
 // Reasons shared by the conditions of the operator.
@@ -32,10 +32,10 @@ const (
 // emptyDir; the redis container then runs it from managerPath.
 const (
 	controllerVolume = "controller"
-	managerPath      = instancemanager.ControllerDir + "/manager"
+	managerPath      = imapi.ControllerDir + "/manager"
 )
 
-// The volume of the instance, mounted at instancemanager.DataDir, and the
+// The volume of the instance, mounted at imapi.DataDir, and the
 // volumes with the Secrets the Instance Manager reads.
 const (
 	dataVolume         = "data"
@@ -52,12 +52,12 @@ func instancePodName(instance *redisv1.RedisInstance, ordinal int32) string {
 // headlessServiceName returns the name of the headless Service that gives
 // every Pod a stable DNS record.
 func headlessServiceName(instance *redisv1.RedisInstance) string {
-	return instancemanager.HeadlessServiceName(instance.Name)
+	return imapi.HeadlessServiceName(instance.Name)
 }
 
 // podFQDN returns the stable DNS name of the instance with the given ordinal.
 func podFQDN(instance *redisv1.RedisInstance, ordinal int32) string {
-	return instancemanager.PodFQDN(instancePodName(instance, ordinal), instance.Name, instance.Namespace)
+	return imapi.PodFQDN(instancePodName(instance, ordinal), instance.Name, instance.Namespace)
 }
 
 // instanceAccountName returns the name of the ServiceAccount, Role and

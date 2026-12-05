@@ -39,7 +39,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	redisv1 "github.com/MrPickle311/redis-operator/api/v1"
-	"github.com/MrPickle311/redis-operator/internal/instancemanager"
+	"github.com/MrPickle311/redis-operator/internal/imapi"
 )
 
 // userFinalizer keeps a RedisUser until Redis no longer has its user, so a
@@ -278,13 +278,13 @@ func (r *RedisUserReconciler) userGone(ctx context.Context, user *redisv1.RedisU
 // not exist.
 func (r *RedisUserReconciler) aclContent(ctx context.Context, instance *redisv1.RedisInstance) ([]byte, error) {
 	data, err := aclSecretData(ctx, r.Client, instance)
-	return data[instancemanager.ACLSecretKey], err
+	return data[imapi.ACLSecretKey], err
 }
 
 // aclSecretData returns the data of <instance>-acl, none when it does not exist.
 func aclSecretData(ctx context.Context, c client.Reader, instance *redisv1.RedisInstance) (map[string][]byte, error) {
 	var secret corev1.Secret
-	err := c.Get(ctx, types.NamespacedName{Name: instancemanager.ACLSecretName(instance.Name), Namespace: instance.Namespace}, &secret)
+	err := c.Get(ctx, types.NamespacedName{Name: imapi.ACLSecretName(instance.Name), Namespace: instance.Namespace}, &secret)
 	if apierrors.IsNotFound(err) {
 		return nil, nil
 	}
@@ -294,7 +294,7 @@ func aclSecretData(ctx context.Context, c client.Reader, instance *redisv1.Redis
 // aclApplied reports whether every running instance has applied content.
 func aclApplied(instance *redisv1.RedisInstance, content []byte) bool {
 	return instance.Status.ACL != nil && instance.Status.ACL.Applied &&
-		instance.Status.ACL.Digest == instancemanager.ACLDigest(content)
+		instance.Status.ACL.Digest == imapi.ACLDigest(content)
 }
 
 func equalStatus(a, b *redisv1.RedisUserStatus) bool {

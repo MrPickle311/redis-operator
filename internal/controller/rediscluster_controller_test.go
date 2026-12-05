@@ -38,7 +38,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	redisv1 "github.com/MrPickle311/redis-operator/api/v1"
-	"github.com/MrPickle311/redis-operator/internal/instancemanager"
+	"github.com/MrPickle311/redis-operator/internal/imapi"
 	"github.com/MrPickle311/redis-operator/internal/slots"
 )
 
@@ -206,7 +206,7 @@ var _ = Describe("RedisCluster controller", Ordered, func() {
 		var auth corev1.Secret
 		Expect(k8sClient.Get(ctx, objectKey("rc-internal-auth"), &auth)).To(Succeed())
 		Expect(metav1.GetControllerOf(&auth).Name).To(Equal(name))
-		Expect(auth.Data).To(HaveKey(instancemanager.OperatorPasswordKey))
+		Expect(auth.Data).To(HaveKey(imapi.OperatorPasswordKey))
 	})
 
 	It("reports the slots uncovered while no node answers", func() {
@@ -233,7 +233,7 @@ var _ = Describe("RedisCluster controller", Ordered, func() {
 		Expect(k8sClient.Get(ctx, objectKey("rc-0-0"), pod)).To(Succeed())
 		Expect(pod.Labels).To(HaveKeyWithValue(labelCluster, name))
 		Expect(pod.Spec.Containers[0].Command).To(ContainElement("--cluster"))
-		Expect(pod.Spec.Containers[0].Ports).To(ContainElement(HaveField("ContainerPort", int32(instancemanager.ClusterBusPort))))
+		Expect(pod.Spec.Containers[0].Ports).To(ContainElement(HaveField("ContainerPort", int32(imapi.ClusterBusPort))))
 		Expect(pod.Spec.Volumes).To(ContainElement(HaveField("VolumeSource.Secret.SecretName", "rc-internal-auth")),
 			"every shard logs in to the others for MIGRATE with the same password")
 
@@ -248,7 +248,7 @@ var _ = Describe("RedisCluster controller", Ordered, func() {
 		Expect(cert.DNSNames).To(ContainElements("rc.default.svc", "*.rc-0-hl.default.svc"))
 		var ca corev1.Secret
 		Expect(k8sClient.Get(ctx, objectKey("rc-ca"), &ca)).To(Succeed())
-		Expect(tlsSecret.Data[instancemanager.CACertKey]).To(Equal(ca.Data[instancemanager.CACertKey]))
+		Expect(tlsSecret.Data[imapi.CACertKey]).To(Equal(ca.Data[imapi.CACertKey]))
 	})
 
 	Context("with a RedisUser of the cluster", Ordered, func() {
@@ -265,8 +265,8 @@ var _ = Describe("RedisCluster controller", Ordered, func() {
 		}
 		acl := func(shard string) string {
 			var secret corev1.Secret
-			Expect(k8sClient.Get(ctx, objectKey(instancemanager.ACLSecretName(shard)), &secret)).To(Succeed())
-			return string(secret.Data[instancemanager.ACLSecretKey])
+			Expect(k8sClient.Get(ctx, objectKey(imapi.ACLSecretName(shard)), &secret)).To(Succeed())
+			return string(secret.Data[imapi.ACLSecretKey])
 		}
 		// reconcileShards reconciles every shard and records what their
 		// Instance Managers would report: every node applied <shard>-acl.
@@ -274,7 +274,7 @@ var _ = Describe("RedisCluster controller", Ordered, func() {
 			for _, shard := range shards {
 				Expect(reconcileOnce(objectKey(shard))).To(Succeed())
 				instance := getInstance(shard)
-				instance.Status.ACL = &redisv1.ACLStatus{Digest: instancemanager.ACLDigest([]byte(acl(shard))), Applied: true}
+				instance.Status.ACL = &redisv1.ACLStatus{Digest: imapi.ACLDigest([]byte(acl(shard))), Applied: true}
 				Expect(k8sClient.Status().Update(ctx, instance)).To(Succeed())
 			}
 		}
@@ -322,7 +322,7 @@ var _ = Describe("RedisCluster controller", Ordered, func() {
 
 		var policy networkingv1.NetworkPolicy
 		Expect(k8sClient.Get(ctx, objectKey("rc-1"), &policy)).To(Succeed())
-		bus, redis, tcp := intstr.FromInt(instancemanager.ClusterBusPort), intstr.FromInt(instancemanager.RedisPort), corev1.ProtocolTCP
+		bus, redis, tcp := intstr.FromInt(imapi.ClusterBusPort), intstr.FromInt(imapi.RedisPort), corev1.ProtocolTCP
 		Expect(policy.Spec.Ingress).To(ContainElement(networkingv1.NetworkPolicyIngressRule{
 			Ports: []networkingv1.NetworkPolicyPort{{Protocol: &tcp, Port: &bus}, {Protocol: &tcp, Port: &redis}},
 			From:  []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{labelCluster: name}}}},
@@ -365,16 +365,16 @@ var _ = Describe("RedisCluster controller", Ordered, func() {
 
 // clusterNodeStatus returns the status of node id that knows the nodes known,
 // or only itself for nil.
-func clusterNodeStatus(id string, known []string, master string, slots ...string) *instancemanager.ClusterStatus {
+func clusterNodeStatus(id string, known []string, master string, slots ...string) *imapi.ClusterStatus {
 	if known == nil {
 		known = []string{id}
 	}
-	return &instancemanager.ClusterStatus{NodeID: id, Nodes: known, MasterID: master, Slots: slots, State: "fail"}
+	return &imapi.ClusterStatus{NodeID: id, Nodes: known, MasterID: master, Slots: slots, State: "fail"}
 }
 
 func TestPlanCluster(t *testing.T) {
 	// Two shards of two nodes: a-0, a-1 in shard 0, b-0, b-1 in shard 1.
-	nodes := func(statuses ...*instancemanager.ClusterStatus) []clusterNode {
+	nodes := func(statuses ...*imapi.ClusterStatus) []clusterNode {
 		nodes := make([]clusterNode, 0, len(statuses))
 		for i, status := range statuses {
 			pod := []string{"a-0", "a-1", "b-0", "b-1"}[i]
@@ -398,17 +398,17 @@ func TestPlanCluster(t *testing.T) {
 			name:  "the first node meets the others",
 			nodes: nodes(clusterNodeStatus("a0", nil, ""), clusterNodeStatus("a1", nil, ""), clusterNodeStatus("b0", all, ""), clusterNodeStatus("b1", nil, "")),
 			want: []clusterAction{
-				{"a-0.svc", "meet", instancemanager.ClusterRequest{Host: "a-1.svc"}},
-				{"a-0.svc", "meet", instancemanager.ClusterRequest{Host: "b-0.svc"}},
-				{"a-0.svc", "meet", instancemanager.ClusterRequest{Host: "b-1.svc"}},
+				{"a-0.svc", "meet", imapi.ClusterRequest{Host: "a-1.svc"}},
+				{"a-0.svc", "meet", imapi.ClusterRequest{Host: "b-0.svc"}},
+				{"a-0.svc", "meet", imapi.ClusterRequest{Host: "b-1.svc"}},
 			},
 		},
 		{
 			name:  "the first node of every shard takes its slots",
 			nodes: nodes(clusterNodeStatus("a0", all, ""), clusterNodeStatus("a1", all, ""), clusterNodeStatus("b0", all, ""), clusterNodeStatus("b1", all, "")),
 			want: []clusterAction{
-				{"a-0.svc", "addslots", instancemanager.ClusterRequest{Slots: "0-8191"}},
-				{"b-0.svc", "addslots", instancemanager.ClusterRequest{Slots: "8192-16383"}},
+				{"a-0.svc", "addslots", imapi.ClusterRequest{Slots: "0-8191"}},
+				{"b-0.svc", "addslots", imapi.ClusterRequest{Slots: "8192-16383"}},
 			},
 		},
 		{
@@ -416,7 +416,7 @@ func TestPlanCluster(t *testing.T) {
 			nodes: nodes(clusterNodeStatus("a0", all, ""), clusterNodeStatus("a1", all, "", "0-8191"),
 				clusterNodeStatus("b0", all, "", "8192-16383"), clusterNodeStatus("b1", all, "b0")),
 			want: []clusterAction{
-				{"a-0.svc", "replicate", instancemanager.ClusterRequest{NodeID: "a1"}},
+				{"a-0.svc", "replicate", imapi.ClusterRequest{NodeID: "a1"}},
 			},
 		},
 		{
@@ -429,8 +429,8 @@ func TestPlanCluster(t *testing.T) {
 			nodes: nodes(clusterNodeStatus("a0", withOld, "", "0-8191"), clusterNodeStatus("a1", all, "a0"),
 				clusterNodeStatus("b0", withOld, "", "8192-16383"), clusterNodeStatus("b1", all, "b0")),
 			want: []clusterAction{
-				{"a-0.svc", "forget", instancemanager.ClusterRequest{NodeID: "old"}},
-				{"b-0.svc", "forget", instancemanager.ClusterRequest{NodeID: "old"}},
+				{"a-0.svc", "forget", imapi.ClusterRequest{NodeID: "old"}},
+				{"b-0.svc", "forget", imapi.ClusterRequest{NodeID: "old"}},
 			},
 		},
 		{
@@ -445,7 +445,7 @@ func TestPlanCluster(t *testing.T) {
 				clusterNodeStatus("b0", all, ""), clusterNodeStatus("b1", all, "")),
 			assigned: map[int32]bool{0: true},
 			want: []clusterAction{
-				{"b-1.svc", "replicate", instancemanager.ClusterRequest{NodeID: "b0"}},
+				{"b-1.svc", "replicate", imapi.ClusterRequest{NodeID: "b0"}},
 			},
 		},
 		{
@@ -458,9 +458,9 @@ func TestPlanCluster(t *testing.T) {
 			}(),
 			assigned: map[int32]bool{0: true, 1: true},
 			want: []clusterAction{
-				{"a-0.svc", "meet", instancemanager.ClusterRequest{Host: "a-1.svc"}},
-				{"a-0.svc", "meet", instancemanager.ClusterRequest{Host: "b-0.svc"}},
-				{"a-0.svc", "meet", instancemanager.ClusterRequest{Host: "b-1.svc"}},
+				{"a-0.svc", "meet", imapi.ClusterRequest{Host: "a-1.svc"}},
+				{"a-0.svc", "meet", imapi.ClusterRequest{Host: "b-0.svc"}},
+				{"a-0.svc", "meet", imapi.ClusterRequest{Host: "b-1.svc"}},
 			},
 		},
 		{
@@ -473,7 +473,7 @@ func TestPlanCluster(t *testing.T) {
 			}(),
 			assigned: map[int32]bool{0: true, 1: true},
 			want: []clusterAction{
-				{"b-1.svc", "replicate", instancemanager.ClusterRequest{NodeID: "b0"}},
+				{"b-1.svc", "replicate", imapi.ClusterRequest{NodeID: "b0"}},
 			},
 		},
 		{
@@ -486,8 +486,8 @@ func TestPlanCluster(t *testing.T) {
 			}(),
 			assigned: map[int32]bool{0: true, 1: true},
 			want: []clusterAction{
-				{"a-0.svc", "forget", instancemanager.ClusterRequest{NodeID: "old"}},
-				{"b-0.svc", "forget", instancemanager.ClusterRequest{NodeID: "old"}},
+				{"a-0.svc", "forget", imapi.ClusterRequest{NodeID: "old"}},
+				{"b-0.svc", "forget", imapi.ClusterRequest{NodeID: "old"}},
 			},
 		},
 		{
@@ -517,7 +517,7 @@ func TestSlotRangeCoversEverySlotOnce(t *testing.T) {
 
 func TestNextSlotMove(t *testing.T) {
 	// One node per shard: s0, s1, ... with the slots and flags given.
-	nodes := func(statuses ...*instancemanager.ClusterStatus) []clusterNode {
+	nodes := func(statuses ...*imapi.ClusterStatus) []clusterNode {
 		nodes := make([]clusterNode, 0, len(statuses))
 		for i, status := range statuses {
 			pod := fmt.Sprintf("s%d", i)
@@ -525,7 +525,7 @@ func TestNextSlotMove(t *testing.T) {
 		}
 		return nodes
 	}
-	flags := func(status *instancemanager.ClusterStatus, migrating, importing map[int]string) *instancemanager.ClusterStatus {
+	flags := func(status *imapi.ClusterStatus, migrating, importing map[int]string) *imapi.ClusterStatus {
 		status.Migrating, status.Importing = migrating, importing
 		return status
 	}
@@ -651,7 +651,7 @@ func TestSlotMovesAreMinimal(t *testing.T) {
 					}
 				}
 				nodes = append(nodes, clusterNode{shard: shard, pod: strconv.Itoa(int(shard)),
-					status: &instancemanager.ClusterStatus{NodeID: strconv.Itoa(int(shard)), Slots: ranges}})
+					status: &imapi.ClusterStatus{NodeID: strconv.Itoa(int(shard)), Slots: ranges}})
 			}
 			topo := newTopology(nodes, nil)
 			move, ok := nextSlotMove(topo, shards)

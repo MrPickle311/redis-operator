@@ -41,6 +41,7 @@ import (
 
 	redisv1 "github.com/MrPickle311/redis-operator/api/v1"
 	"github.com/MrPickle311/redis-operator/internal/controller"
+	"github.com/MrPickle311/redis-operator/internal/imapi"
 	"github.com/MrPickle311/redis-operator/internal/imclient"
 	"github.com/MrPickle311/redis-operator/internal/instancemanager"
 	webhookv1 "github.com/MrPickle311/redis-operator/internal/webhook/v1"
@@ -65,20 +66,13 @@ func main() {
 	// The same binary also runs inside every Redis Pod; see buildRedisPod.
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
-		case "bootstrap":
+		case imapi.CommandBootstrap:
 			exitOnError(instancemanager.CopySelf(os.Args[2]))
-		case "instance":
+		case imapi.CommandInstance:
 			// The Downward API sets both variables in the Pod spec.
-			opts := instancemanager.Options{PodName: os.Getenv("POD_NAME"), Namespace: os.Getenv("POD_NAMESPACE")}
+			opts := imapi.Options{PodName: os.Getenv(imapi.EnvPodName), Namespace: os.Getenv(imapi.EnvPodNamespace)}
 			flags := flag.NewFlagSet("instance run", flag.ExitOnError)
-			flags.StringVar(&opts.Instance, "instance", "", "Name of the RedisInstance of this Pod")
-			flags.BoolVar(&opts.DefaultUser, "default-user", false, "Enable the passwordless default user")
-			flags.IntVar(&opts.Databases, "databases", 16, "Number of logical databases of Redis")
-			flags.IntVar(&opts.IOThreads, "io-threads", 1, "Number of threads that serve the clients of Redis")
-			flags.BoolVar(&opts.TLS, "tls", false, "Take only TLS connections, with the certificate in "+instancemanager.TLSDir)
-			flags.BoolVar(&opts.Cluster, "cluster", false, "Run Redis as a node of a Redis Cluster")
-			flags.StringVar(&opts.TLSClientAuth, "tls-client-auth", string(redisv1.TLSClientAuthNone),
-				"Whether clients must show a certificate: none, optional or required")
+			opts.BindFlags(flags)
 			_ = flags.Parse(os.Args[3:])
 			c, err := client.New(ctrl.GetConfigOrDie(), client.Options{Scheme: scheme})
 			if err == nil {

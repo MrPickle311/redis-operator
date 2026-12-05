@@ -13,7 +13,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	redisv1 "github.com/MrPickle311/redis-operator/api/v1"
-	"github.com/MrPickle311/redis-operator/internal/instancemanager"
+	"github.com/MrPickle311/redis-operator/internal/imapi"
 )
 
 // switchoverTimeout is how long the fenced primary may hold back writes while
@@ -50,7 +50,7 @@ func (r *RedisInstanceReconciler) reconcileSwitchover(ctx context.Context, insta
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	if target.Role == instancemanager.RoleMaster {
+	if target.Role == imapi.RoleMaster {
 		// Promoted by an earlier pass that stopped before writing the status.
 		return ctrl.Result{}, r.finishSwitchover(ctx, instance)
 	}
@@ -184,8 +184,8 @@ func (r *RedisInstanceReconciler) setSwitchoverCondition(instance *redisv1.Redis
 
 // caughtUp reports whether the target holds every write of the fenced
 // primary, or was already promoted by an earlier pass.
-func caughtUp(primary, target instancemanager.InstanceStatus) bool {
-	if target.Role == instancemanager.RoleMaster {
+func caughtUp(primary, target imapi.InstanceStatus) bool {
+	if target.Role == imapi.RoleMaster {
 		return true
 	}
 	return target.ReplID == primary.ReplID && target.Offset >= primary.Offset

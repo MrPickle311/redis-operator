@@ -12,6 +12,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	redisv1 "github.com/MrPickle311/redis-operator/api/v1"
+	"github.com/MrPickle311/redis-operator/internal/imapi"
 )
 
 // instancePollInterval is how often the Instance Manager reads its
@@ -38,7 +39,7 @@ const (
 // could not be read; last is the RedisInstance read last, for its spec.
 // fenced tells whether the Instance Manager paused writes itself.
 func decideSelfAction(instance, last *redisv1.RedisInstance, sinceRead time.Duration, role, pod string, fenced bool) selfAction {
-	if role != RoleMaster {
+	if role != imapi.RoleMaster {
 		return keepRole // a replica takes no writes; the operator manages it
 	}
 	if instance == nil {
@@ -103,7 +104,7 @@ func (s *selfFencing) step(ctx context.Context) error {
 	if err != nil {
 		return err // Redis is not up: nothing to protect
 	}
-	if status.Role != RoleMaster {
+	if status.Role != imapi.RoleMaster {
 		if s.fenced {
 			s.logFence("demoted", "another Pod became the primary meanwhile")
 		}
@@ -114,7 +115,7 @@ func (s *selfFencing) step(ctx context.Context) error {
 	case selfDemote:
 		primary := instance.Status.CurrentPrimary
 		fmt.Fprintln(os.Stderr, "Demoting this instance: the primary is", primary)
-		host := PodFQDN(primary, s.key.Name, s.key.Namespace)
+		host := imapi.PodFQDN(primary, s.key.Name, s.key.Namespace)
 		// The epoch of the status: a later command of the operator still runs.
 		return s.guard.run(instance.Status.PrimaryEpoch, func() error {
 			_, err := replicaOf(ctx, s.rdb, host)

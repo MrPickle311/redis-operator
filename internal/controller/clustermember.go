@@ -16,7 +16,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	redisv1 "github.com/MrPickle311/redis-operator/api/v1"
-	"github.com/MrPickle311/redis-operator/internal/instancemanager"
+	"github.com/MrPickle311/redis-operator/internal/imapi"
 )
 
 // labelCluster is set on the Pods of a shard of a RedisCluster; the seed
@@ -58,7 +58,7 @@ func (r *RedisInstanceReconciler) observeShardPrimary(ctx context.Context, insta
 		if !isPodRunning(&pod) {
 			continue
 		}
-		status, err := r.InstanceManager.Status(ctx, instancemanager.PodFQDN(pod.Name, pod.Labels[labelInstance], pod.Namespace))
+		status, err := r.InstanceManager.Status(ctx, imapi.PodFQDN(pod.Name, pod.Labels[labelInstance], pod.Namespace))
 		if err != nil || status.Cluster == nil {
 			continue
 		}
@@ -104,8 +104,8 @@ func (r *RedisInstanceReconciler) startClusterFailover(ctx context.Context, inst
 			return nil // the next reconcile tries again
 		}
 	}
-	host := instancemanager.PodFQDN(target, instance.Name, instance.Namespace)
-	if _, err := r.InstanceManager.Cluster(ctx, host, "failover", instancemanager.ClusterRequest{}); err != nil {
+	host := imapi.PodFQDN(target, instance.Name, instance.Namespace)
+	if _, err := r.InstanceManager.Cluster(ctx, host, imapi.ClusterFailover, imapi.ClusterRequest{}); err != nil {
 		return err
 	}
 	instance.Status.TargetPrimary = target

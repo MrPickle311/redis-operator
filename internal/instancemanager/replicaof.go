@@ -13,38 +13,14 @@ import (
 
 	"github.com/redis/go-redis/v9"
 	"k8s.io/apimachinery/pkg/types"
+
+	"github.com/MrPickle311/redis-operator/internal/imapi"
 )
-
-// RedisPort is where redis-server listens, in every Pod.
-const RedisPort = 6379
-
-// DataDir is where the operator mounts the volume of the instance.
-const DataDir = "/data"
 
 // epochPath keeps the highest epoch the Instance Manager has accepted, with
 // the UID of its RedisInstance. It is on the PVC, so it survives restarts of
 // the Pod.
-const epochPath = DataDir + "/.operator/epoch"
-
-// ReplicaOfRequest is the body of POST /replicaof.
-type ReplicaOfRequest struct {
-	// Epoch is the status.primaryEpoch the operator acted on.
-	Epoch int64 `json:"epoch"`
-	// PrimaryHost is the Pod DNS name of the primary to replicate from.
-	PrimaryHost string `json:"primaryHost"`
-}
-
-// EpochRequest is the body of POST /fence and POST /promote.
-type EpochRequest struct {
-	// Epoch is the status.primaryEpoch the operator acted on.
-	Epoch int64 `json:"epoch"`
-}
-
-// CommandResponse tells whether a command changed the role or the replication
-// target of Redis.
-type CommandResponse struct {
-	Changed bool `json:"changed"`
-}
+const epochPath = imapi.DataDir + "/.operator/epoch"
 
 // errStaleEpoch rejects a command sent for an older epoch, e.g. by a former
 // operator leader whose request arrives late.
@@ -145,9 +121,9 @@ func replicaOf(ctx context.Context, rdb *redis.Client, primaryHost string) (bool
 	if err != nil {
 		return false, err
 	}
-	changed := status.Role != RoleReplica || status.MasterHost != primaryHost || status.MasterPort != RedisPort
+	changed := status.Role != imapi.RoleReplica || status.MasterHost != primaryHost || status.MasterPort != imapi.RedisPort
 	if changed {
-		if err := rdb.ReplicaOf(ctx, primaryHost, strconv.Itoa(RedisPort)).Err(); err != nil {
+		if err := rdb.ReplicaOf(ctx, primaryHost, strconv.Itoa(imapi.RedisPort)).Err(); err != nil {
 			return false, err
 		}
 	}
@@ -177,7 +153,7 @@ func promote(ctx context.Context, rdb *redis.Client) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	changed := status.Role != RoleMaster
+	changed := status.Role != imapi.RoleMaster
 	if changed {
 		if err := rdb.ReplicaOf(ctx, "NO", "ONE").Err(); err != nil {
 			return false, err
@@ -187,5 +163,5 @@ func promote(ctx context.Context, rdb *redis.Client) (bool, error) {
 		return false, err
 	}
 	// Replicas may sync from now on, see redisConfig.
-	return changed, rdb.Do(ctx, "ACL", "SETUSER", ReplicationUser, "on").Err()
+	return changed, rdb.Do(ctx, "ACL", "SETUSER", imapi.ReplicationUser, "on").Err()
 }

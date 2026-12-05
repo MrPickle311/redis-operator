@@ -15,7 +15,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	redisv1 "github.com/MrPickle311/redis-operator/api/v1"
-	"github.com/MrPickle311/redis-operator/internal/instancemanager"
+	"github.com/MrPickle311/redis-operator/internal/imapi"
 )
 
 func hashed(password string) string {
@@ -80,8 +80,8 @@ var _ = Describe("External ACL", Ordered, func() {
 	}
 	acl := func() string {
 		secret := &corev1.Secret{}
-		Expect(k8sClient.Get(ctx, objectKey(instancemanager.ACLSecretName(instanceName)), secret)).To(Succeed())
-		return string(secret.Data[instancemanager.ACLSecretKey])
+		Expect(k8sClient.Get(ctx, objectKey(imapi.ACLSecretName(instanceName)), secret)).To(Succeed())
+		return string(secret.Data[imapi.ACLSecretKey])
 	}
 	aclReady := func() *metav1.Condition {
 		return meta.FindStatusCondition(getInstance(instanceName).Status.Conditions, redisv1.ConditionACLReady)

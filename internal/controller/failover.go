@@ -13,7 +13,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	redisv1 "github.com/MrPickle311/redis-operator/api/v1"
-	"github.com/MrPickle311/redis-operator/internal/instancemanager"
+	"github.com/MrPickle311/redis-operator/internal/imapi"
 )
 
 // failoverCallTimeout bounds a call to an Instance Manager during a failover:
@@ -102,7 +102,7 @@ func (r *RedisInstanceReconciler) readyReplicas(ctx context.Context, instance *r
 		callCtx, cancel := context.WithTimeout(ctx, failoverCallTimeout)
 		status, err := r.InstanceManager.Status(callCtx, podFQDN(instance, ordinal))
 		cancel()
-		if err != nil || status.Role != instancemanager.RoleReplica {
+		if err != nil || status.Role != imapi.RoleReplica {
 			continue
 		}
 		candidates = append(candidates, candidate{ordinal: ordinal, status: status})
@@ -113,7 +113,7 @@ func (r *RedisInstanceReconciler) readyReplicas(ctx context.Context, instance *r
 // candidate is a replica that may become the primary.
 type candidate struct {
 	ordinal int32
-	status  instancemanager.InstanceStatus
+	status  imapi.InstanceStatus
 }
 
 // bestCandidate picks the replica that holds the most writes of the primary:

@@ -13,54 +13,16 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	redisv1 "github.com/MrPickle311/redis-operator/api/v1"
+	"github.com/MrPickle311/redis-operator/internal/imapi"
 )
 
 // aofDir is where Redis keeps the AOF, on the volume of the instance.
-const aofDir = DataDir + "/appendonlydir"
+const aofDir = imapi.DataDir + "/appendonlydir"
 
 // snapshotSchedule is when Redis takes an RDB snapshot (the default of
 // Redis): after an hour with one write, 5 minutes with 100, a minute with
 // 10000.
 const snapshotSchedule = "3600 1 300 100 60 10000"
-
-// ConfigRequest is the body of POST /config: the configuration of
-// spec.redis that the running Redis must have.
-type ConfigRequest struct {
-	Persistence     redisv1.Persistence `json:"persistence"`
-	MaxmemoryPolicy string              `json:"maxmemoryPolicy"`
-	MaxmemoryRatio  int                 `json:"maxmemoryRatio"`
-	// MinReplicasToWrite and MinReplicasMaxLag are spec.replication.
-	MinReplicasToWrite int               `json:"minReplicasToWrite"`
-	MinReplicasMaxLag  int               `json:"minReplicasMaxLag"`
-	Parameters         map[string]string `json:"parameters,omitempty"`
-}
-
-// ConfigFor returns the configuration of spec.redis of instance. The operator
-// sends it to every running Pod, and the Instance Manager applies it at start.
-func ConfigFor(instance *redisv1.RedisInstance) ConfigRequest {
-	parameters := make(map[string]string, len(instance.Spec.Redis.Parameters))
-	for name, value := range instance.Spec.Redis.Parameters {
-		parameters[name] = string(value)
-	}
-	return ConfigRequest{
-		Persistence:     instance.Spec.Redis.Persistence,
-		MaxmemoryPolicy: instance.Spec.Redis.MaxmemoryPolicy,
-		MaxmemoryRatio:  int(instance.Spec.Redis.MaxmemoryRatio),
-		Parameters:      parameters,
-
-		MinReplicasToWrite: int(instance.Spec.Replication.MinReplicasToWrite),
-		MinReplicasMaxLag:  int(instance.Spec.Replication.MinReplicasMaxLag),
-	}
-}
-
-// ConfigResponse tells whether POST /config changed Redis, and which options
-// Redis refused.
-type ConfigResponse struct {
-	Changed bool `json:"changed"`
-	// Rejected maps an option to the error of CONFIG SET, e.g. for a wrong
-	// value or an option Redis cannot change while it runs.
-	Rejected map[string]string `json:"rejected,omitempty"`
-}
 
 // option is an option of redis.conf with its value.
 const redisYes = "yes"
@@ -71,7 +33,7 @@ type option struct {
 
 // liveOptions returns the options of req that CONFIG SET applies, in the
 // order it applies them. appendonly is not one of them, see applyPersistence.
-func liveOptions(req ConfigRequest, memoryLimit int64) []option {
+func liveOptions(req imapi.ConfigRequest, memoryLimit int64) []option {
 	save := snapshotSchedule
 	if req.Persistence == redisv1.PersistenceNone {
 		save = ""
@@ -92,8 +54,8 @@ func liveOptions(req ConfigRequest, memoryLimit int64) []option {
 // applyConfig makes the running Redis match req. An option Redis refuses
 // goes to ConfigResponse.Rejected and the others are still applied; an error
 // means Redis could not be reached.
-func applyConfig(ctx context.Context, rdb *redis.Client, req ConfigRequest, memoryLimit int64, aofDir string) (ConfigResponse, error) {
-	var resp ConfigResponse
+func applyConfig(ctx context.Context, rdb *redis.Client, req imapi.ConfigRequest, memoryLimit int64, aofDir string) (imapi.ConfigResponse, error) {
+	var resp imapi.ConfigResponse
 	for _, o := range liveOptions(req, memoryLimit) {
 		changed, err := setOption(ctx, rdb, o)
 		if refused, ok := errors.AsType[redis.Error](err); ok {
@@ -104,14 +66,14 @@ func applyConfig(ctx context.Context, rdb *redis.Client, req ConfigRequest, memo
 			continue
 		}
 		if err != nil {
-			return ConfigResponse{}, err
+			return imapi.ConfigResponse{}, err
 		}
 		resp.Changed = resp.Changed || changed
 	}
 
 	changed, err := applyPersistence(ctx, rdb, req.Persistence == redisv1.PersistenceAOF, aofDir)
 	if err != nil {
-		return ConfigResponse{}, err
+		return imapi.ConfigResponse{}, err
 	}
 	resp.Changed = resp.Changed || changed
 	return resp, nil

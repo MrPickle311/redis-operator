@@ -8,11 +8,9 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
-)
 
-// ProbePort is where the kubelet checks the Instance Manager. It serves only
-// health endpoints, never anything that changes state, so it needs no TLS.
-const ProbePort = 8001
+	"github.com/MrPickle311/redis-operator/internal/imapi"
+)
 
 // errNotSynced keeps a replica out of the Services until it holds the dataset
 // of the primary, instead of serving an empty or stale one.
@@ -84,7 +82,7 @@ func (r *readiness) check(ctx context.Context) error {
 		return err
 	}
 	replication := info["Replication"]
-	if replication["role"] == RoleMaster {
+	if replication["role"] == imapi.RoleMaster {
 		// Not remembered: a demoted primary must sync before serving again.
 		if !r.approved.Load() {
 			return errAwaitingApproval

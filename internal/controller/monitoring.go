@@ -23,7 +23,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	redisv1 "github.com/MrPickle311/redis-operator/api/v1"
-	"github.com/MrPickle311/redis-operator/internal/instancemanager"
+	"github.com/MrPickle311/redis-operator/internal/imapi"
 	"github.com/MrPickle311/redis-operator/internal/slots"
 )
 
@@ -44,14 +44,14 @@ func exporterContainer(instance *redisv1.RedisInstance, controllerMount corev1.V
 		Image: instance.Spec.Monitoring.Image,
 		Ports: []corev1.ContainerPort{{ContainerPort: exporterPort, Name: "metrics"}},
 		Env: []corev1.EnvVar{
-			{Name: "REDIS_ADDR", Value: "unix://" + instancemanager.RedisSocketPath},
-			{Name: "REDIS_USER", Value: instancemanager.OperatorUser},
+			{Name: "REDIS_ADDR", Value: "unix://" + imapi.RedisSocketPath},
+			{Name: "REDIS_USER", Value: imapi.OperatorUser},
 			{Name: "REDIS_PASSWORD", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
 				LocalObjectReference: corev1.LocalObjectReference{Name: internalAuthSecretName(instance)},
-				Key:                  instancemanager.OperatorPasswordKey,
+				Key:                  imapi.OperatorPasswordKey,
 			}}},
 			// redis_script_values: a sample of the keys by type and memory.
-			{Name: "REDIS_EXPORTER_SCRIPT", Value: instancemanager.ControllerDir + "/" + instancemanager.KeysScript},
+			{Name: "REDIS_EXPORTER_SCRIPT", Value: imapi.ControllerDir + "/" + imapi.KeysScript},
 		},
 		Resources: corev1.ResourceRequirements{
 			Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("10m"), corev1.ResourceMemory: resource.MustParse("32Mi")},

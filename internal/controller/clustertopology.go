@@ -3,7 +3,7 @@ package controller
 import (
 	"slices"
 
-	"github.com/MrPickle311/redis-operator/internal/instancemanager"
+	"github.com/MrPickle311/redis-operator/internal/imapi"
 	"github.com/MrPickle311/redis-operator/internal/slots"
 )
 
@@ -13,7 +13,7 @@ type clusterNode struct {
 	pod   string
 	host  string // the Pod DNS name
 	// status is nil while the node does not answer in cluster mode.
-	status *instancemanager.ClusterStatus
+	status *imapi.ClusterStatus
 }
 
 // topology is a RedisCluster as its nodes tell it in one read. The planners

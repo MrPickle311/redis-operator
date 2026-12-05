@@ -38,8 +38,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	redisv1 "github.com/MrPickle311/redis-operator/api/v1"
+	"github.com/MrPickle311/redis-operator/internal/imapi"
 	"github.com/MrPickle311/redis-operator/internal/imclient"
-	"github.com/MrPickle311/redis-operator/internal/instancemanager"
 	"github.com/MrPickle311/redis-operator/internal/pki"
 )
 
@@ -203,7 +203,7 @@ func (r *RedisClusterReconciler) ensureCA(ctx context.Context, cluster *redisv1.
 	if err != nil {
 		return err
 	}
-	secret.Data = map[string][]byte{instancemanager.CACertKey: ca.CertPEM, caKeyKey: ca.KeyPEM}
+	secret.Data = map[string][]byte{imapi.CACertKey: ca.CertPEM, caKeyKey: ca.KeyPEM}
 	if err := ctrl.SetControllerReference(cluster, secret, r.Scheme); err != nil {
 		return err
 	}
@@ -253,7 +253,7 @@ func (r *RedisClusterReconciler) ensureSeedService(ctx context.Context, cluster 
 		Spec: corev1.ServiceSpec{
 			Type:     corev1.ServiceTypeClusterIP,
 			Selector: clusterSelector(cluster.Name),
-			Ports:    []corev1.ServicePort{{Port: instancemanager.RedisPort, TargetPort: intstr.FromInt32(instancemanager.RedisPort), Name: appName}},
+			Ports:    []corev1.ServicePort{{Port: imapi.RedisPort, TargetPort: intstr.FromInt32(imapi.RedisPort), Name: appName}},
 		},
 	})
 }
@@ -276,7 +276,7 @@ func shardNodeList(cluster *redisv1.RedisCluster, total int32) []clusterNode {
 		instance := shardName(cluster, shard)
 		for ordinal := range cluster.Spec.InstancesPerShard {
 			node := clusterNode{shard: shard, pod: fmt.Sprintf("%s-%d", instance, ordinal)}
-			node.host = instancemanager.PodFQDN(node.pod, instance, cluster.Namespace)
+			node.host = imapi.PodFQDN(node.pod, instance, cluster.Namespace)
 			nodes = append(nodes, node)
 		}
 	}
@@ -285,7 +285,7 @@ func shardNodeList(cluster *redisv1.RedisCluster, total int32) []clusterNode {
 
 // nodeStatus returns the cluster status of the node, nil while its Pod does
 // not run or its Instance Manager does not answer.
-func (r *RedisClusterReconciler) nodeStatus(ctx context.Context, cluster *redisv1.RedisCluster, node clusterNode) *instancemanager.ClusterStatus {
+func (r *RedisClusterReconciler) nodeStatus(ctx context.Context, cluster *redisv1.RedisCluster, node clusterNode) *imapi.ClusterStatus {
 	var pod corev1.Pod
 	err := r.Get(ctx, types.NamespacedName{Name: node.pod, Namespace: cluster.Namespace}, &pod)
 	if err != nil || !isPodRunning(&pod) {

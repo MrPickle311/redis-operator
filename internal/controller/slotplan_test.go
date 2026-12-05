@@ -4,12 +4,12 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/MrPickle311/redis-operator/internal/instancemanager"
+	"github.com/MrPickle311/redis-operator/internal/imapi"
 )
 
 func TestPlanSlots(t *testing.T) {
 	// One node per shard: a, b, ... with the statuses given.
-	topo := func(statuses ...*instancemanager.ClusterStatus) topology {
+	topo := func(statuses ...*imapi.ClusterStatus) topology {
 		nodes := make([]clusterNode, 0, len(statuses))
 		for i, status := range statuses {
 			pod := string(rune('a' + i))

@@ -18,7 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	redisv1 "github.com/MrPickle311/redis-operator/api/v1"
-	"github.com/MrPickle311/redis-operator/internal/instancemanager"
+	"github.com/MrPickle311/redis-operator/internal/imapi"
 )
 
 // operatorPodLabels are the labels of the Pods of the operator, from
@@ -125,13 +125,13 @@ func networkPolicySpec(instance *redisv1.RedisInstance, operatorNamespace string
 		PodSelector: instances,
 		PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress},
 		Ingress: []networkingv1.NetworkPolicyIngressRule{
-			{Ports: port(instancemanager.RedisPort), From: instance.Spec.NetworkPolicy.AllowFrom},
-			{Ports: port(instancemanager.RedisPort), From: []networkingv1.NetworkPolicyPeer{{PodSelector: &instances}}},
-			{Ports: port(instancemanager.StatusPort), From: []networkingv1.NetworkPolicyPeer{{
+			{Ports: port(imapi.RedisPort), From: instance.Spec.NetworkPolicy.AllowFrom},
+			{Ports: port(imapi.RedisPort), From: []networkingv1.NetworkPolicyPeer{{PodSelector: &instances}}},
+			{Ports: port(imapi.StatusPort), From: []networkingv1.NetworkPolicyPeer{{
 				NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": operatorNamespace}},
 				PodSelector:       &metav1.LabelSelector{MatchLabels: operatorPodLabels},
 			}}},
-			{Ports: port(instancemanager.ProbePort)},
+			{Ports: port(imapi.ProbePort)},
 		},
 	}
 	// Prometheus may live anywhere; the exporter only reports numbers.
@@ -144,7 +144,7 @@ func networkPolicySpec(instance *redisv1.RedisInstance, operatorNamespace string
 	if cluster := clusterOf(instance); cluster != "" {
 		nodes := metav1.LabelSelector{MatchLabels: clusterSelector(cluster)}
 		spec.Ingress = append(spec.Ingress, networkingv1.NetworkPolicyIngressRule{
-			Ports: append(port(instancemanager.ClusterBusPort), port(instancemanager.RedisPort)...), From: []networkingv1.NetworkPolicyPeer{{PodSelector: &nodes}},
+			Ports: append(port(imapi.ClusterBusPort), port(imapi.RedisPort)...), From: []networkingv1.NetworkPolicyPeer{{PodSelector: &nodes}},
 		})
 	}
 	return spec

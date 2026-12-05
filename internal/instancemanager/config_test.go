@@ -16,6 +16,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	redisv1 "github.com/MrPickle311/redis-operator/api/v1"
+	"github.com/MrPickle311/redis-operator/internal/imapi"
 )
 
 func TestConfigFor(t *testing.T) {
@@ -25,12 +26,12 @@ func TestConfigFor(t *testing.T) {
 		MaxmemoryRatio:  80,
 		Parameters:      map[string]redisv1.ParameterValue{"hz": "20"},
 	}, Replication: redisv1.ReplicationSpec{MinReplicasToWrite: 1, MinReplicasMaxLag: 5}}}
-	want := ConfigRequest{
+	want := imapi.ConfigRequest{
 		Persistence: redisv1.PersistenceRDB, MaxmemoryPolicy: "allkeys-lru", MaxmemoryRatio: 80,
 		Parameters:         map[string]string{"hz": "20"},
 		MinReplicasToWrite: 1, MinReplicasMaxLag: 5,
 	}
-	if got := ConfigFor(instance); !reflect.DeepEqual(got, want) {
+	if got := imapi.ConfigFor(instance); !reflect.DeepEqual(got, want) {
 		t.Errorf("ConfigFor() = %+v, want %+v", got, want)
 	}
 }
@@ -55,7 +56,7 @@ func TestAOFExistsOnlyWithAManifest(t *testing.T) {
 }
 
 func TestLiveOptions(t *testing.T) {
-	req := ConfigRequest{
+	req := imapi.ConfigRequest{
 		Persistence:     redisv1.PersistenceAOF,
 		MaxmemoryPolicy: "allkeys-lru",
 		MaxmemoryRatio:  75,
@@ -130,7 +131,7 @@ func TestApplyConfigOnRedis(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	apply := func(req ConfigRequest) ConfigResponse {
+	apply := func(req imapi.ConfigRequest) imapi.ConfigResponse {
 		t.Helper()
 		resp, err := applyConfig(ctx, rdb, req, 1<<30, aof)
 		if err != nil {
@@ -144,7 +145,7 @@ func TestApplyConfigOnRedis(t *testing.T) {
 			t.Errorf("%s = %q, want %q", name, got, value)
 		}
 	}
-	req := ConfigRequest{
+	req := imapi.ConfigRequest{
 		Persistence:     redisv1.PersistenceAOF,
 		MaxmemoryPolicy: "allkeys-lru",
 		MaxmemoryRatio:  75,
@@ -214,7 +215,7 @@ func TestConfigureOnStartMakesThePodReady(t *testing.T) {
 	if err := ready.check(ctx); err != errNotConfigured {
 		t.Fatalf("check() = %v before the configuration, want errNotConfigured", err)
 	}
-	config := ConfigRequest{Persistence: redisv1.PersistenceAOF, MaxmemoryPolicy: "volatile-lru", MaxmemoryRatio: 50}
+	config := imapi.ConfigRequest{Persistence: redisv1.PersistenceAOF, MaxmemoryPolicy: "volatile-lru", MaxmemoryRatio: 50}
 	configureOnStart(ctx, rdb, config, 1<<30, ready)
 	if err := ready.check(ctx); err != nil {
 		t.Errorf("check() = %v after the configuration, want ready", err)
@@ -234,7 +235,7 @@ func TestApprovalOfARestartedPrimary(t *testing.T) {
 	rdb := redis.NewClient(&redis.Options{Addr: addr})
 	defer func() { _ = rdb.Close() }()
 	// As redis.conf of a starting primary leaves it.
-	if err := rdb.Do(ctx, "ACL", "SETUSER", ReplicationUser, "off", ">secret", "+psync", "+replconf", "+ping").Err(); err != nil {
+	if err := rdb.Do(ctx, "ACL", "SETUSER", imapi.ReplicationUser, "off", ">secret", "+psync", "+replconf", "+ping").Err(); err != nil {
 		t.Fatal(err)
 	}
 	ready := &readiness{rdb: rdb}
@@ -242,14 +243,14 @@ func TestApprovalOfARestartedPrimary(t *testing.T) {
 	ready.acl.Store(&aclResult{})
 	srv := httptest.NewServer(apiHandler(rdb, &epochGuard{path: filepath.Join(t.TempDir(), "epoch"), uid: testUID}, ready))
 	defer srv.Close()
-	status := func() InstanceStatus {
+	status := func() imapi.InstanceStatus {
 		t.Helper()
 		resp, err := http.Get(srv.URL + "/status")
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer func() { _ = resp.Body.Close() }()
-		var s InstanceStatus
+		var s imapi.InstanceStatus
 		if err := json.NewDecoder(resp.Body).Decode(&s); err != nil {
 			t.Fatal(err)
 		}
@@ -267,7 +268,7 @@ func TestApprovalOfARestartedPrimary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var promoted CommandResponse
+	var promoted imapi.CommandResponse
 	_ = json.NewDecoder(resp.Body).Decode(&promoted)
 	_ = resp.Body.Close()
 	if !promoted.Changed {
@@ -280,7 +281,7 @@ func TestApprovalOfARestartedPrimary(t *testing.T) {
 		t.Errorf("check() = %v after the approval, want ready", err)
 	}
 	users, _ := rdb.Do(ctx, "ACL", "LIST").StringSlice()
-	if !slices.ContainsFunc(users, func(u string) bool { return strings.HasPrefix(u, "user "+ReplicationUser+" on ") }) {
+	if !slices.ContainsFunc(users, func(u string) bool { return strings.HasPrefix(u, "user "+imapi.ReplicationUser+" on ") }) {
 		t.Errorf("replication is still closed after /promote: %v", users)
 	}
 }

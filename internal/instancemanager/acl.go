@@ -2,7 +2,6 @@ package instancemanager
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
@@ -15,31 +14,13 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/MrPickle311/redis-operator/internal/imapi"
 )
-
-// ACLSecretKey is the key of the Secret <instance>-acl that holds the users
-// of RedisUsers, one line per user in the format of a Redis ACL file:
-// "user <name> on #<sha256 of the password> <rules>".
-const ACLSecretKey = "users.acl"
-
-// ACLSecretName returns the Secret with the users of RedisUsers, which the
-// operator writes and every Instance Manager reads.
-func ACLSecretName(instance string) string {
-	return instance + "-acl"
-}
-
-// ACLDigest identifies a content of the Secret, so the operator can tell
-// when every Instance Manager has applied it.
-func ACLDigest(content []byte) string {
-	return fmt.Sprintf("%x", sha256.Sum256(content))
-}
 
 // aclResyncEvery makes every so many polls a full sync even when the Secret
 // did not change, which also undoes users changed by hand with ACL SETUSER.
 const aclResyncEvery = 15
-
-// ReservedUsers are never touched by the sync: redis.conf defines them.
-var ReservedUsers = []string{"default", OperatorUser, ReplicationUser}
 
 // aclResult is what the last sync applied.
 type aclResult struct {
@@ -92,7 +73,7 @@ func syncACL(ctx context.Context, rdb *redis.Client, users map[string][]string) 
 		return nil, err
 	}
 	for _, name := range current {
-		if _, wanted := users[name]; wanted || slices.Contains(ReservedUsers, name) {
+		if _, wanted := users[name]; wanted || slices.Contains(imapi.ReservedUsers, name) {
 			continue
 		}
 		if err := rdb.Do(ctx, "ACL", "DELUSER", name).Err(); err != nil {
@@ -139,8 +120,8 @@ func (a *aclSync) step(ctx context.Context, full bool) error {
 	if err != nil && !apierrors.IsNotFound(err) {
 		return err // keep the users Redis has
 	}
-	content := secret.Data[ACLSecretKey] // none yet: no users of RedisUsers
-	digest := ACLDigest(content)
+	content := secret.Data[imapi.ACLSecretKey] // none yet: no users of RedisUsers
+	digest := imapi.ACLDigest(content)
 	if last := a.ready.acl.Load(); last != nil && last.Digest == digest && !full {
 		return nil
 	}

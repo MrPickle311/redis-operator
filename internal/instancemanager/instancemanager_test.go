@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
+
+	"github.com/MrPickle311/redis-operator/internal/imapi"
 )
 
 func TestRunReturnsTheExitCodeOfTheProcess(t *testing.T) {
@@ -67,8 +69,8 @@ func TestCopySelfWritesAnExecutableCopy(t *testing.T) {
 	if got.Mode().Perm()&0o111 == 0 {
 		t.Errorf("copy mode = %v, want executable", got.Mode())
 	}
-	if script, err := os.ReadFile(filepath.Join(filepath.Dir(dest), KeysScript)); err != nil || !bytes.Equal(script, keysScript) {
-		t.Errorf("%s next to the copy: %v", KeysScript, err)
+	if script, err := os.ReadFile(filepath.Join(filepath.Dir(dest), imapi.KeysScript)); err != nil || !bytes.Equal(script, keysScript) {
+		t.Errorf("%s next to the copy: %v", imapi.KeysScript, err)
 	}
 }
 

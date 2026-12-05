@@ -15,15 +15,13 @@ import (
 
 	"github.com/redis/go-redis/v9"
 
+	"github.com/MrPickle311/redis-operator/internal/imapi"
 	"github.com/MrPickle311/redis-operator/internal/slots"
 )
 
-// ClusterBusPort is where the nodes of a Redis Cluster talk to each other.
-const ClusterBusPort = 16379
-
 // clusterConfigPath is on the PVC, next to the data: a restarted node keeps
 // its ID, its slots and the nodes it knows.
-const clusterConfigPath = DataDir + "/nodes.conf"
+const clusterConfigPath = imapi.DataDir + "/nodes.conf"
 
 // clusterConfig returns the lines of redis.conf for a node of a Redis
 // Cluster announcing hostname, its Pod DNS name.
@@ -36,68 +34,11 @@ cluster-port %d
 cluster-announce-hostname %s
 cluster-preferred-endpoint-type hostname
 cluster-allow-replica-migration no
-`, clusterConfigPath, ClusterBusPort, hostname)
+`, clusterConfigPath, imapi.ClusterBusPort, hostname)
 	if tls {
 		conf += "tls-cluster yes\n"
 	}
 	return conf
-}
-
-// ClusterStatus is the part of GET /status about the Redis Cluster, present
-// only in cluster mode.
-type ClusterStatus struct {
-	NodeID string `json:"nodeID"`
-	// MasterID is the node a replica replicates from.
-	MasterID string `json:"masterID,omitempty"`
-	// Slots the node serves as a master, as CLUSTER NODES lists them: "0-5460".
-	Slots []string `json:"slots,omitempty"`
-	// State is cluster_state of CLUSTER INFO: ok or fail.
-	State string `json:"state"`
-	// Nodes are the IDs of the nodes this one knows, itself included. A node
-	// still in the handshake of CLUSTER MEET has a temporary ID and is left out.
-	Nodes []string `json:"nodes"`
-	// Masters are the IDs of the nodes this one sees serving slots, itself
-	// included when it is one.
-	Masters []string `json:"masters,omitempty"`
-	// StaleMaster is set when this replica replicates from an address its
-	// master no longer has: Redis takes a new address of the master into the
-	// replication only from the master itself, not from the gossip of others.
-	StaleMaster bool `json:"staleMaster,omitempty"`
-	// Unreachable are the nodes this one flags fail or fail?: down, or known
-	// by an address they no longer have.
-	Unreachable []string `json:"unreachable,omitempty"`
-	// Migrating are the slots this master moves out, to the node of the value.
-	Migrating map[int]string `json:"migrating,omitempty"`
-	// Importing are the slots this master takes in, from the node of the value.
-	Importing map[int]string `json:"importing,omitempty"`
-}
-
-// ClusterRequest is the body of the POST /cluster/* commands; each one reads
-// one field.
-type ClusterRequest struct {
-	// Host is the Pod DNS name of the node to meet, for /cluster/meet.
-	Host string `json:"host,omitempty"`
-	// Slots is the range to serve, e.g. "0-5460", for /cluster/addslots.
-	Slots string `json:"slots,omitempty"`
-	// NodeID is the master to replicate, for /cluster/replicate, the node to
-	// forget, for /cluster/forget, the node a slot comes from, for
-	// /cluster/importing, goes to, for /cluster/migrate, or belongs to, for
-	// /cluster/setnode.
-	NodeID string `json:"nodeID,omitempty"`
-	// Slot is the slot of /cluster/importing, /cluster/migrate and /cluster/setnode.
-	Slot int `json:"slot"`
-}
-
-// ErrBusyKey is returned by /cluster/migrate, as 409 Conflict, when a key of
-// the slot exists on the target already: MIGRATE overwrites nothing, so a
-// person has to delete one of the two.
-var ErrBusyKey = errors.New("BUSYKEY")
-
-// MigrateResponse is the answer of /cluster/migrate.
-type MigrateResponse struct {
-	Changed bool `json:"changed"`
-	// Done tells that the node holds no key of the slot any more.
-	Done bool `json:"done"`
 }
 
 // clusterNode is one line of CLUSTER NODES.
@@ -188,7 +129,7 @@ func readNodes(ctx context.Context, rdb *redis.Client) ([]clusterNode, clusterNo
 	return nodes, self, err
 }
 
-func readClusterStatus(ctx context.Context, rdb *redis.Client) (*ClusterStatus, error) {
+func readClusterStatus(ctx context.Context, rdb *redis.Client) (*imapi.ClusterStatus, error) {
 	nodes, self, err := readNodes(ctx, rdb)
 	if err != nil {
 		return nil, err
@@ -197,7 +138,7 @@ func readClusterStatus(ctx context.Context, rdb *redis.Client) (*ClusterStatus, 
 	if err != nil {
 		return nil, err
 	}
-	status := &ClusterStatus{NodeID: self.id, MasterID: self.master, Slots: self.slots,
+	status := &imapi.ClusterStatus{NodeID: self.id, MasterID: self.master, Slots: self.slots,
 		State: infoValue(info, "cluster_state"), Migrating: self.migrating, Importing: self.importing}
 	for _, node := range nodes {
 		if !slices.Contains(node.flags, "handshake") {
@@ -242,20 +183,20 @@ func infoValue(info, field string) string {
 // Cluster with. Each one is idempotent and returns whether it changed
 // anything; Redis refuses them outside cluster mode.
 func clusterHandlers(mux *http.ServeMux, rdb *redis.Client) {
-	commands := map[string]func(context.Context, *redis.Client, ClusterRequest) (bool, error){
-		"meet":      clusterMeet,
-		"addslots":  clusterAddSlots,
-		"replicate": clusterReplicate,
-		"failover":  clusterFailover,
-		"forget":    clusterForget,
-		"importing": clusterImporting,
-		"setnode":   clusterSetNode,
+	commands := map[imapi.ClusterCommand]func(context.Context, *redis.Client, imapi.ClusterRequest) (bool, error){
+		imapi.ClusterMeet:      clusterMeet,
+		imapi.ClusterAddSlots:  clusterAddSlots,
+		imapi.ClusterReplicate: clusterReplicate,
+		imapi.ClusterFailover:  clusterFailover,
+		imapi.ClusterForget:    clusterForget,
+		imapi.ClusterImporting: clusterImporting,
+		imapi.ClusterSetNode:   clusterSetNode,
 	}
 	// One at a time: each reads the state of the node before it acts.
 	var mu sync.Mutex
-	serve := func(name string, command func(context.Context, ClusterRequest) (any, error)) {
-		mux.HandleFunc("POST /cluster/"+name, func(w http.ResponseWriter, r *http.Request) {
-			var req ClusterRequest
+	serve := func(name imapi.ClusterCommand, command func(context.Context, imapi.ClusterRequest) (any, error)) {
+		mux.HandleFunc("POST "+name.Path(), func(w http.ResponseWriter, r *http.Request) {
+			var req imapi.ClusterRequest
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 				http.Error(w, "expected a JSON body", http.StatusBadRequest)
 				return
@@ -263,7 +204,7 @@ func clusterHandlers(mux *http.ServeMux, rdb *redis.Client) {
 			mu.Lock()
 			defer mu.Unlock()
 			response, err := command(r.Context(), req)
-			if errors.Is(err, ErrBusyKey) {
+			if errors.Is(err, imapi.ErrBusyKey) {
 				http.Error(w, err.Error(), http.StatusConflict)
 				return
 			}
@@ -275,19 +216,19 @@ func clusterHandlers(mux *http.ServeMux, rdb *redis.Client) {
 		})
 	}
 	for name, command := range commands {
-		serve(name, func(ctx context.Context, req ClusterRequest) (any, error) {
+		serve(name, func(ctx context.Context, req imapi.ClusterRequest) (any, error) {
 			changed, err := command(ctx, rdb, req)
-			return CommandResponse{Changed: changed}, err
+			return imapi.CommandResponse{Changed: changed}, err
 		})
 	}
-	serve("migrate", func(ctx context.Context, req ClusterRequest) (any, error) {
+	serve(imapi.ClusterMigrate, func(ctx context.Context, req imapi.ClusterRequest) (any, error) {
 		return clusterMigrate(ctx, rdb, req, migrateBudget)
 	})
 }
 
 // clusterMeet introduces the node req.Host. CLUSTER MEET takes only an IP, so
 // the name is resolved here, in the Pod.
-func clusterMeet(ctx context.Context, rdb *redis.Client, req ClusterRequest) (bool, error) {
+func clusterMeet(ctx context.Context, rdb *redis.Client, req imapi.ClusterRequest) (bool, error) {
 	if req.Host == "" {
 		return false, fmt.Errorf("host is required")
 	}
@@ -303,12 +244,12 @@ func clusterMeet(ctx context.Context, rdb *redis.Client, req ClusterRequest) (bo
 	if slices.ContainsFunc(nodes, func(n clusterNode) bool { return nodeIP(n) == ips[0] }) {
 		return false, nil
 	}
-	return true, rdb.ClusterMeet(ctx, ips[0], strconv.Itoa(RedisPort)).Err()
+	return true, rdb.ClusterMeet(ctx, ips[0], strconv.Itoa(imapi.RedisPort)).Err()
 }
 
 // clusterAddSlots makes the node serve req.Slots, unless it already does. A
 // node that serves other slots is refused: moving slots is not this.
-func clusterAddSlots(ctx context.Context, rdb *redis.Client, req ClusterRequest) (bool, error) {
+func clusterAddSlots(ctx context.Context, rdb *redis.Client, req imapi.ClusterRequest) (bool, error) {
 	start, end, found := strings.Cut(req.Slots, "-")
 	if !found {
 		return false, fmt.Errorf("slots must be a range like 0-5460, got %q", req.Slots)
@@ -327,7 +268,7 @@ func clusterAddSlots(ctx context.Context, rdb *redis.Client, req ClusterRequest)
 }
 
 // clusterReplicate makes the node a replica of the master req.NodeID.
-func clusterReplicate(ctx context.Context, rdb *redis.Client, req ClusterRequest) (bool, error) {
+func clusterReplicate(ctx context.Context, rdb *redis.Client, req imapi.ClusterRequest) (bool, error) {
 	status, err := readClusterStatus(ctx, rdb)
 	if err != nil {
 		return false, err
@@ -343,12 +284,12 @@ func clusterReplicate(ctx context.Context, rdb *redis.Client, req ClusterRequest
 // FAILOVER: the master stops writes until the replica has them all, and the
 // masters vote as in a failover. It returns at once; GET /status tells when
 // the node became the master.
-func clusterFailover(ctx context.Context, rdb *redis.Client, _ ClusterRequest) (bool, error) {
+func clusterFailover(ctx context.Context, rdb *redis.Client, _ imapi.ClusterRequest) (bool, error) {
 	status, err := readStatus(ctx, rdb)
 	if err != nil {
 		return false, err
 	}
-	if status.Role == RoleMaster {
+	if status.Role == imapi.RoleMaster {
 		return false, nil
 	}
 	return true, rdb.ClusterFailover(ctx).Err()
@@ -356,7 +297,7 @@ func clusterFailover(ctx context.Context, rdb *redis.Client, _ ClusterRequest) (
 
 // clusterForget removes req.NodeID, e.g. the old ID of a node that lost its
 // volume. Every node must forget it within a minute, or gossip brings it back.
-func clusterForget(ctx context.Context, rdb *redis.Client, req ClusterRequest) (bool, error) {
+func clusterForget(ctx context.Context, rdb *redis.Client, req imapi.ClusterRequest) (bool, error) {
 	err := rdb.ClusterForget(ctx, req.NodeID).Err()
 	if err != nil && strings.Contains(err.Error(), "Unknown node") {
 		return false, nil
@@ -374,7 +315,7 @@ const migrateBatch = 100
 // clusterImporting makes this master take in req.Slot from the master
 // req.NodeID: it accepts the keys MIGRATE sends and the commands of clients
 // sent there by ASK. A slot it serves already needs nothing.
-func clusterImporting(ctx context.Context, rdb *redis.Client, req ClusterRequest) (bool, error) {
+func clusterImporting(ctx context.Context, rdb *redis.Client, req imapi.ClusterRequest) (bool, error) {
 	status, err := readClusterStatus(ctx, rdb)
 	if err != nil {
 		return false, err
@@ -392,18 +333,18 @@ func clusterImporting(ctx context.Context, rdb *redis.Client, req ClusterRequest
 // this master its keys are on the new one, and handing the slot over would
 // lose them. A key that exists on the target already stops it: overwriting it
 // could lose the newer of the two, so a person decides.
-func clusterMigrate(ctx context.Context, rdb *redis.Client, req ClusterRequest, budget time.Duration) (MigrateResponse, error) {
+func clusterMigrate(ctx context.Context, rdb *redis.Client, req imapi.ClusterRequest, budget time.Duration) (imapi.MigrateResponse, error) {
 	nodes, self, err := readNodes(ctx, rdb)
 	if err != nil {
-		return MigrateResponse{}, err
+		return imapi.MigrateResponse{}, err
 	}
 	if !slots.Contains(self.slots, req.Slot) {
 		if owner := slotOwner(nodes, req.Slot); owner != req.NodeID {
-			return MigrateResponse{}, fmt.Errorf("slot %d is served by %q, neither this node nor the target", req.Slot, owner)
+			return imapi.MigrateResponse{}, fmt.Errorf("slot %d is served by %q, neither this node nor the target", req.Slot, owner)
 		}
-		return MigrateResponse{Done: true}, nil
+		return imapi.MigrateResponse{Done: true}, nil
 	}
-	var response MigrateResponse
+	var response imapi.MigrateResponse
 	if self.migrating[req.Slot] != req.NodeID {
 		if err := rdb.Do(ctx, "CLUSTER", "SETSLOT", req.Slot, "MIGRATING", req.NodeID).Err(); err != nil {
 			return response, err
@@ -431,13 +372,13 @@ func clusterMigrate(ctx context.Context, rdb *redis.Client, req ClusterRequest, 
 // migrateKeys sends keys of req.Slot to the target with one MIGRATE. A key
 // the target has already fails them all with BUSYKEY; then they go one by
 // one, to name the key.
-func migrateKeys(ctx context.Context, rdb *redis.Client, req ClusterRequest, keys []string) error {
+func migrateKeys(ctx context.Context, rdb *redis.Client, req imapi.ClusterRequest, keys []string) error {
 	if err := migrate(ctx, rdb, req.Host, keys); !isBusyKey(err) {
 		return err
 	}
 	for _, key := range keys {
 		if err := migrate(ctx, rdb, req.Host, []string{key}); isBusyKey(err) {
-			return fmt.Errorf("%w: key %q of slot %d exists on the target already", ErrBusyKey, key, req.Slot)
+			return fmt.Errorf("%w: key %q of slot %d exists on the target already", imapi.ErrBusyKey, key, req.Slot)
 		} else if err != nil {
 			return err
 		}
@@ -448,7 +389,7 @@ func migrateKeys(ctx context.Context, rdb *redis.Client, req ClusterRequest, key
 // migrate runs MIGRATE of keys to the node at host, logged in as this node
 // is: the target knows the user, as the cluster has one Secret.
 func migrate(ctx context.Context, rdb *redis.Client, host string, keys []string) error {
-	args := []any{"MIGRATE", host, RedisPort, "", 0, 5000}
+	args := []any{"MIGRATE", host, imapi.RedisPort, "", 0, 5000}
 	if opts := rdb.Options(); opts.Password != "" {
 		args = append(args, "AUTH2", opts.Username, opts.Password)
 	}
@@ -460,13 +401,13 @@ func migrate(ctx context.Context, rdb *redis.Client, host string, keys []string)
 }
 
 func isBusyKey(err error) bool {
-	return err != nil && strings.Contains(err.Error(), ErrBusyKey.Error())
+	return err != nil && strings.Contains(err.Error(), imapi.ErrBusyKey.Error())
 }
 
 // clusterSetNode hands req.Slot to the master req.NodeID: on the target it
 // ends the import, on the source, emptied by /cluster/migrate, it ends the
 // migration, and the other masters learn it sooner than by gossip.
-func clusterSetNode(ctx context.Context, rdb *redis.Client, req ClusterRequest) (bool, error) {
+func clusterSetNode(ctx context.Context, rdb *redis.Client, req imapi.ClusterRequest) (bool, error) {
 	nodes, self, err := readNodes(ctx, rdb)
 	if err != nil {
 		return false, err

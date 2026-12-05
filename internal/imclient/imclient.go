@@ -18,7 +18,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 
-	"github.com/MrPickle311/redis-operator/internal/instancemanager"
+	"github.com/MrPickle311/redis-operator/internal/imapi"
 	"github.com/MrPickle311/redis-operator/internal/pki"
 )
 
@@ -45,7 +45,7 @@ func New(ca pki.KeyPair) (*Client, error) {
 		// A fresh certificate per handshake never expires in a long-running
 		// operator, and issuing one takes well under a millisecond.
 		GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
-			cert, err := pki.IssueClientCert(ca, instancemanager.OperatorCommonName, clientCertValidity)
+			cert, err := pki.IssueClientCert(ca, imapi.OperatorCommonName, clientCertValidity)
 			if err != nil {
 				return nil, err
 			}
@@ -56,14 +56,14 @@ func New(ca pki.KeyPair) (*Client, error) {
 
 	return &Client{
 		http: &http.Client{Transport: transport, Timeout: 10 * time.Second},
-		port: instancemanager.StatusPort,
+		port: imapi.StatusPort,
 	}, nil
 }
 
 // Status returns the replication state of the instance at host, its Pod DNS name.
-func (c *Client) Status(ctx context.Context, host string) (instancemanager.InstanceStatus, error) {
-	var status instancemanager.InstanceStatus
-	err := c.do(ctx, http.MethodGet, host, "/status", nil, &status)
+func (c *Client) Status(ctx context.Context, host string) (imapi.InstanceStatus, error) {
+	var status imapi.InstanceStatus
+	err := c.do(ctx, http.MethodGet, host, imapi.PathStatus, nil, &status)
 	return status, err
 }
 
@@ -71,52 +71,52 @@ func (c *Client) Status(ctx context.Context, host string) (instancemanager.Insta
 // true when the replication target had to change. The Instance Manager rejects
 // the command when it has already accepted a higher epoch.
 func (c *Client) ReplicaOf(ctx context.Context, host string, epoch int64, primaryHost string) (bool, error) {
-	var resp instancemanager.CommandResponse
-	req := instancemanager.ReplicaOfRequest{Epoch: epoch, PrimaryHost: primaryHost}
-	err := c.do(ctx, http.MethodPost, host, "/replicaof", req, &resp)
+	var resp imapi.CommandResponse
+	req := imapi.ReplicaOfRequest{Epoch: epoch, PrimaryHost: primaryHost}
+	err := c.do(ctx, http.MethodPost, host, imapi.PathReplicaOf, req, &resp)
 	return resp.Changed, err
 }
 
 // Fence makes the instance at host hold back writes until it is promoted or
 // made a replica of another instance.
 func (c *Client) Fence(ctx context.Context, host string, epoch int64) error {
-	var resp instancemanager.CommandResponse
-	return c.do(ctx, http.MethodPost, host, "/fence", instancemanager.EpochRequest{Epoch: epoch}, &resp)
+	var resp imapi.CommandResponse
+	return c.do(ctx, http.MethodPost, host, imapi.PathFence, imapi.EpochRequest{Epoch: epoch}, &resp)
 }
 
 // Promote makes the instance at host a primary that accepts writes. It returns
 // true when the instance was a replica before.
 func (c *Client) Promote(ctx context.Context, host string, epoch int64) (bool, error) {
-	var resp instancemanager.CommandResponse
-	err := c.do(ctx, http.MethodPost, host, "/promote", instancemanager.EpochRequest{Epoch: epoch}, &resp)
+	var resp imapi.CommandResponse
+	err := c.do(ctx, http.MethodPost, host, imapi.PathPromote, imapi.EpochRequest{Epoch: epoch}, &resp)
 	return resp.Changed, err
 }
 
 // Config makes the running Redis at host match req. Options Redis refuses
 // are in the response; the others are applied anyway.
-func (c *Client) Config(ctx context.Context, host string, req instancemanager.ConfigRequest) (instancemanager.ConfigResponse, error) {
-	var resp instancemanager.ConfigResponse
-	err := c.do(ctx, http.MethodPost, host, "/config", req, &resp)
+func (c *Client) Config(ctx context.Context, host string, req imapi.ConfigRequest) (imapi.ConfigResponse, error) {
+	var resp imapi.ConfigResponse
+	err := c.do(ctx, http.MethodPost, host, imapi.PathConfig, req, &resp)
 	return resp, err
 }
 
 // Cluster runs POST /cluster/<command> on the node of a Redis Cluster at
 // host: meet, addslots, replicate, failover, forget, importing or setnode.
 // It returns true when the command changed the node.
-func (c *Client) Cluster(ctx context.Context, host, command string, req instancemanager.ClusterRequest) (bool, error) {
-	var resp instancemanager.CommandResponse
-	err := c.do(ctx, http.MethodPost, host, "/cluster/"+command, req, &resp)
+func (c *Client) Cluster(ctx context.Context, host string, command imapi.ClusterCommand, req imapi.ClusterRequest) (bool, error) {
+	var resp imapi.CommandResponse
+	err := c.do(ctx, http.MethodPost, host, command.Path(), req, &resp)
 	return resp.Changed, err
 }
 
 // Migrate runs POST /cluster/migrate on the master at host, which moves keys
 // of req.Slot to the master req.NodeID for a few seconds. A key that exists
-// on the target already gives an error that is instancemanager.ErrBusyKey.
-func (c *Client) Migrate(ctx context.Context, host string, req instancemanager.ClusterRequest) (instancemanager.MigrateResponse, error) {
-	var resp instancemanager.MigrateResponse
-	err := c.do(ctx, http.MethodPost, host, "/cluster/migrate", req, &resp)
+// on the target already gives an error that is imapi.ErrBusyKey.
+func (c *Client) Migrate(ctx context.Context, host string, req imapi.ClusterRequest) (imapi.MigrateResponse, error) {
+	var resp imapi.MigrateResponse
+	err := c.do(ctx, http.MethodPost, host, imapi.ClusterMigrate.Path(), req, &resp)
 	if status := (*statusError)(nil); errors.As(err, &status) && status.code == http.StatusConflict {
-		status.err = instancemanager.ErrBusyKey
+		status.err = imapi.ErrBusyKey
 	}
 	return resp, err
 }
@@ -171,7 +171,7 @@ func (c *Client) do(ctx context.Context, method, host, path string, body, out an
 func withNetworkPolicyHint(err error) error {
 	var netErr net.Error
 	if errors.As(err, &netErr) && netErr.Timeout() {
-		return fmt.Errorf("%w (no answer on port %d: is a NetworkPolicy of the namespace blocking the operator?)", err, instancemanager.StatusPort)
+		return fmt.Errorf("%w (no answer on port %d: is a NetworkPolicy of the namespace blocking the operator?)", err, imapi.StatusPort)
 	}
 	return err
 }
@@ -199,7 +199,7 @@ func observe(host, path string, resp *http.Response, err error, took time.Durati
 	parts := strings.Split(host, ".")
 	pod, instance, namespace := parts[0], "", ""
 	if len(parts) > 2 {
-		instance, namespace = strings.TrimSuffix(parts[1], instancemanager.HeadlessSuffix), parts[2]
+		instance, namespace = strings.TrimSuffix(parts[1], imapi.HeadlessSuffix), parts[2]
 	}
 	code := "error"
 	if err == nil {

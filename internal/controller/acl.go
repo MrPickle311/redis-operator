@@ -19,7 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	redisv1 "github.com/MrPickle311/redis-operator/api/v1"
-	"github.com/MrPickle311/redis-operator/internal/instancemanager"
+	"github.com/MrPickle311/redis-operator/internal/imapi"
 )
 
 // The users of RedisUsers reach Redis through the Secret <instance>-acl: the
@@ -211,7 +211,7 @@ func parseExternalACL(content string) (map[string]string, error) {
 			return nil, fmt.Errorf(`line %d: not a line "user <name> <rules>"`, number)
 		}
 		name, rules := fields[1], fields[2:]
-		if slices.Contains(instancemanager.ReservedUsers, name) {
+		if slices.Contains(imapi.ReservedUsers, name) {
 			return nil, fmt.Errorf("line %d: user %s is reserved", number, name)
 		}
 		if _, twice := users[name]; twice {
@@ -268,7 +268,7 @@ func (r *RedisInstanceReconciler) reconcileACLSecret(ctx context.Context, instan
 	if err != nil {
 		return err
 	}
-	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: instancemanager.ACLSecretName(instance.Name), Namespace: instance.Namespace}}
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: imapi.ACLSecretName(instance.Name), Namespace: instance.Namespace}}
 	result, err := controllerutil.CreateOrUpdate(ctx, r.Client, secret, func() error {
 		lastGood := mergeACL(nil, external)
 		if problem != "" {
@@ -277,8 +277,8 @@ func (r *RedisInstanceReconciler) reconcileACLSecret(ctx context.Context, instan
 			external, _ = parseExternalACL(string(lastGood))
 		}
 		secret.Data = map[string][]byte{
-			instancemanager.ACLSecretKey: mergeACL(redisUsers, external),
-			externalACLKey:               lastGood,
+			imapi.ACLSecretKey: mergeACL(redisUsers, external),
+			externalACLKey:     lastGood,
 		}
 		return ctrl.SetControllerReference(instance, secret, r.Scheme)
 	})
@@ -288,7 +288,7 @@ func (r *RedisInstanceReconciler) reconcileACLSecret(ctx context.Context, instan
 	if result != controllerutil.OperationResultNone {
 		logf.FromContext(ctx).Info("Reconciled the users of Redis", "name", secret.Name, "operation", result)
 	}
-	digest := instancemanager.ACLDigest(secret.Data[instancemanager.ACLSecretKey])
+	digest := imapi.ACLDigest(secret.Data[imapi.ACLSecretKey])
 	if instance.Status.ACL == nil || instance.Status.ACL.Digest != digest {
 		instance.Status.ACL = &redisv1.ACLStatus{Digest: digest}
 	}

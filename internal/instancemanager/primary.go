@@ -12,21 +12,6 @@ import (
 	redisv1 "github.com/MrPickle311/redis-operator/api/v1"
 )
 
-// HeadlessServiceName returns the name of the headless Service that gives
-// every Pod of the instance a stable DNS record.
-func HeadlessServiceName(instance string) string {
-	return instance + HeadlessSuffix
-}
-
-// HeadlessSuffix ends the name of the headless Service of an instance.
-const HeadlessSuffix = "-hl"
-
-// PodFQDN returns the stable DNS name of a Pod of the instance. Unlike the Pod
-// IP, it does not change when the Pod is recreated.
-func PodFQDN(pod, instance, namespace string) string {
-	return fmt.Sprintf("%s.%s.%s.svc", pod, HeadlessServiceName(instance), namespace)
-}
-
 // waitForInstance returns the RedisInstance once its status.currentPrimary is
 // set, which the operator does once the first Pod has an IP. In cluster mode
 // Redis Cluster elects the masters, so the first read is enough.

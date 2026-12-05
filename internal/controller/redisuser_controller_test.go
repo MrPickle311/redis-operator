@@ -16,7 +16,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	redisv1 "github.com/MrPickle311/redis-operator/api/v1"
-	"github.com/MrPickle311/redis-operator/internal/instancemanager"
+	"github.com/MrPickle311/redis-operator/internal/imapi"
 )
 
 func TestACLLine(t *testing.T) {
@@ -61,14 +61,14 @@ var _ = Describe("RedisUser", Ordered, func() {
 	}
 	acl := func() string {
 		secret := &corev1.Secret{}
-		Expect(k8sClient.Get(ctx, objectKey(instancemanager.ACLSecretName(instanceName)), secret)).To(Succeed())
-		return string(secret.Data[instancemanager.ACLSecretKey])
+		Expect(k8sClient.Get(ctx, objectKey(imapi.ACLSecretName(instanceName)), secret)).To(Succeed())
+		return string(secret.Data[imapi.ACLSecretKey])
 	}
 	// markApplied records what the Instance Managers would report: every
 	// instance has the current content of <instance>-acl.
 	markApplied := func() {
 		instance := getInstance(instanceName)
-		instance.Status.ACL = &redisv1.ACLStatus{Digest: instancemanager.ACLDigest([]byte(acl())), Applied: true}
+		instance.Status.ACL = &redisv1.ACLStatus{Digest: imapi.ACLDigest([]byte(acl())), Applied: true}
 		Expect(k8sClient.Status().Update(ctx, instance)).To(Succeed())
 	}
 
@@ -156,7 +156,7 @@ var _ = Describe("RedisUser", Ordered, func() {
 		// What the Instance Managers report for it, see syncACL.
 		instance := getInstance(instanceName)
 		instance.Status.ACL = &redisv1.ACLStatus{
-			Digest: instancemanager.ACLDigest([]byte(acl())), Applied: true,
+			Digest: imapi.ACLDigest([]byte(acl())), Applied: true,
 			Rejected: map[string]string{"typo": "ERR Error in ACL SETUSER modifier '+@nosuchcategory': Unknown command or category name in ACL"},
 		}
 		Expect(k8sClient.Status().Update(ctx, instance)).To(Succeed())

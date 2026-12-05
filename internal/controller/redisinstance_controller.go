@@ -39,13 +39,14 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	redisv1 "github.com/MrPickle311/redis-operator/api/v1"
-	"github.com/MrPickle311/redis-operator/internal/imclient"
-	"github.com/MrPickle311/redis-operator/internal/instancemanager"
-	"github.com/MrPickle311/redis-operator/internal/pki"
 	networkingv1 "k8s.io/api/networking/v1"
 	policyv1 "k8s.io/api/policy/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+
+	redisv1 "github.com/MrPickle311/redis-operator/api/v1"
+	"github.com/MrPickle311/redis-operator/internal/imapi"
+	"github.com/MrPickle311/redis-operator/internal/imclient"
+	"github.com/MrPickle311/redis-operator/internal/pki"
 )
 
 // RedisInstanceReconciler reconciles a RedisInstance object
@@ -90,7 +91,7 @@ func buildRedisPod(instance *redisv1.RedisInstance, ordinal int32, operatorImage
 		AllowPrivilegeEscalation: new(false),
 		Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
 	}
-	controllerMount := corev1.VolumeMount{Name: controllerVolume, MountPath: instancemanager.ControllerDir}
+	controllerMount := corev1.VolumeMount{Name: controllerVolume, MountPath: imapi.ControllerDir}
 
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
@@ -113,7 +114,7 @@ func buildRedisPod(instance *redisv1.RedisInstance, ordinal int32, operatorImage
 			InitContainers: []corev1.Container{{
 				Name:            "bootstrap",
 				Image:           operatorImage,
-				Command:         []string{"/manager", "bootstrap", managerPath},
+				Command:         []string{"/manager", imapi.CommandBootstrap, managerPath},
 				VolumeMounts:    []corev1.VolumeMount{controllerMount},
 				SecurityContext: security,
 			}},
@@ -136,12 +137,12 @@ func buildRedisPod(instance *redisv1.RedisInstance, ordinal int32, operatorImage
 func redisContainer(instance *redisv1.RedisInstance, controllerMount corev1.VolumeMount,
 	security *corev1.SecurityContext) corev1.Container {
 	ports := []corev1.ContainerPort{
-		{ContainerPort: instancemanager.RedisPort, Name: appName},
-		{ContainerPort: instancemanager.ProbePort, Name: "probes"},
-		{ContainerPort: instancemanager.StatusPort, Name: "status"},
+		{ContainerPort: imapi.RedisPort, Name: appName},
+		{ContainerPort: imapi.ProbePort, Name: "probes"},
+		{ContainerPort: imapi.StatusPort, Name: "status"},
 	}
 	if clusterOf(instance) != "" {
-		ports = append(ports, corev1.ContainerPort{ContainerPort: instancemanager.ClusterBusPort, Name: "cluster-bus"})
+		ports = append(ports, corev1.ContainerPort{ContainerPort: imapi.ClusterBusPort, Name: "cluster-bus"})
 	}
 	return corev1.Container{
 		Name:           appName,
@@ -151,15 +152,15 @@ func redisContainer(instance *redisv1.RedisInstance, controllerMount corev1.Volu
 		LivenessProbe:  imProbe("/healthz"),
 		Command:        instanceCommand(instance),
 		Env: []corev1.EnvVar{
-			fieldEnv("POD_NAME", "metadata.name"),
-			fieldEnv("POD_NAMESPACE", "metadata.namespace"),
+			fieldEnv(imapi.EnvPodName, "metadata.name"),
+			fieldEnv(imapi.EnvPodNamespace, "metadata.namespace"),
 		},
 		Resources: instance.Spec.Resources,
 		VolumeMounts: []corev1.VolumeMount{
-			{Name: dataVolume, MountPath: instancemanager.DataDir},
+			{Name: dataVolume, MountPath: imapi.DataDir},
 			controllerMount,
-			{Name: certificatesVolume, MountPath: instancemanager.CertificatesDir, ReadOnly: true},
-			{Name: internalAuthVolume, MountPath: instancemanager.InternalAuthDir, ReadOnly: true},
+			{Name: certificatesVolume, MountPath: imapi.CertificatesDir, ReadOnly: true},
+			{Name: internalAuthVolume, MountPath: imapi.InternalAuthDir, ReadOnly: true},
 			{Name: apiAccessVolume, MountPath: serviceAccountDir, ReadOnly: true},
 		},
 		SecurityContext: security,
@@ -185,34 +186,26 @@ func podVolumes(instance *redisv1.RedisInstance, claimName string) []corev1.Volu
 
 // instanceCommand runs the Instance Manager, which starts redis-server.
 func instanceCommand(instance *redisv1.RedisInstance) []string {
-	command := []string{managerPath, "instance", "run",
-		"--instance=" + instance.Name,
+	opts := imapi.Options{
+		Instance: instance.Name,
 		// Only what Redis reads at start: the rest goes with POST /config.
-		"--databases=" + strconv.Itoa(int(instance.Spec.Redis.Startup.Databases)),
-		"--io-threads=" + strconv.Itoa(int(instance.Spec.Redis.Startup.IOThreads)),
-	}
-	if instance.Spec.ACL.DefaultUser == redisv1.DefaultUserEnabled {
-		command = append(command, "--default-user")
-	}
-	if clusterOf(instance) != "" {
-		command = append(command, "--cluster")
-	}
-	if instance.Spec.TLS.TLSEnabled() {
-		command = append(command, "--tls")
+		Databases:   int(instance.Spec.Redis.Startup.Databases),
+		IOThreads:   int(instance.Spec.Redis.Startup.IOThreads),
+		DefaultUser: instance.Spec.ACL.DefaultUser == redisv1.DefaultUserEnabled,
+		Cluster:     clusterOf(instance) != "",
+		TLS:         instance.Spec.TLS.TLSEnabled(),
 		// A flag, so a change rolls the Pods: replicas first, which show their
 		// certificate before the primary starts to ask for one.
-		if auth := instance.Spec.TLS.ClientAuth; auth != "" && auth != redisv1.TLSClientAuthNone {
-			command = append(command, "--tls-client-auth="+string(auth))
-		}
+		TLSClientAuth: string(instance.Spec.TLS.ClientAuth),
 	}
-	return command
+	return append([]string{managerPath}, opts.Args()...)
 }
 
 // imProbe checks the given path on the probe port of the Instance Manager.
 func imProbe(path string) *corev1.Probe {
 	return &corev1.Probe{
 		ProbeHandler: corev1.ProbeHandler{
-			HTTPGet: &corev1.HTTPGetAction{Path: path, Port: intstr.FromInt32(instancemanager.ProbePort)},
+			HTTPGet: &corev1.HTTPGetAction{Path: path, Port: intstr.FromInt32(imapi.ProbePort)},
 		},
 		PeriodSeconds: 5,
 	}
@@ -289,7 +282,7 @@ func buildClientService(instance *redisv1.RedisInstance, suffix string, extra ma
 			Type:     corev1.ServiceTypeClusterIP,
 			Selector: selector,
 			Ports: []corev1.ServicePort{
-				{Port: instancemanager.RedisPort, TargetPort: intstr.FromInt32(instancemanager.RedisPort), Name: appName},
+				{Port: imapi.RedisPort, TargetPort: intstr.FromInt32(imapi.RedisPort), Name: appName},
 			},
 		},
 	}
@@ -309,8 +302,8 @@ func buildHeadlessService(instance *redisv1.RedisInstance) *corev1.Service {
 			Selector:                 instanceSelector(instance),
 			Ports: []corev1.ServicePort{
 				{
-					Port:       instancemanager.RedisPort,
-					TargetPort: intstr.FromInt32(instancemanager.RedisPort),
+					Port:       imapi.RedisPort,
+					TargetPort: intstr.FromInt32(imapi.RedisPort),
 					Name:       appName,
 				},
 			},

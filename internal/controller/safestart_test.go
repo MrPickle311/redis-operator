@@ -5,20 +5,20 @@ import (
 	"testing"
 
 	redisv1 "github.com/MrPickle311/redis-operator/api/v1"
-	"github.com/MrPickle311/redis-operator/internal/instancemanager"
+	"github.com/MrPickle311/redis-operator/internal/imapi"
 )
 
 func TestSafeStartRejection(t *testing.T) {
-	restarted := func(keys int64) instancemanager.InstanceStatus {
+	restarted := func(keys int64) imapi.InstanceStatus {
 		// A restart gives a new replication ID and starts the offset anew.
-		return instancemanager.InstanceStatus{Role: "master", ReplID: "new", Offset: 14, Keys: keys, AwaitingApproval: true}
+		return imapi.InstanceStatus{Role: "master", ReplID: "new", Offset: 14, Keys: keys, AwaitingApproval: true}
 	}
 	replica := func(replID string, offset, keys int64) candidate {
-		return candidate{ordinal: 1, status: instancemanager.InstanceStatus{Role: "slave", ReplID: replID, Offset: offset, Keys: keys}}
+		return candidate{ordinal: 1, status: imapi.InstanceStatus{Role: "slave", ReplID: replID, Offset: offset, Keys: keys}}
 	}
 	tests := []struct {
 		name        string
-		primary     instancemanager.InstanceStatus
+		primary     imapi.InstanceStatus
 		replicas    []candidate
 		persistence redisv1.Persistence
 		wantReject  string // "" approves

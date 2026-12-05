@@ -14,7 +14,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	redisv1 "github.com/MrPickle311/redis-operator/api/v1"
-	"github.com/MrPickle311/redis-operator/internal/instancemanager"
+	"github.com/MrPickle311/redis-operator/internal/imapi"
 )
 
 // reconcileConfig sends the configuration to every running Pod and sets the
@@ -22,7 +22,7 @@ import (
 // while a Pod could not be reached, so the reconcile is repeated.
 func (r *RedisInstanceReconciler) reconcileConfig(ctx context.Context, instance *redisv1.RedisInstance) bool {
 	logger := logf.FromContext(ctx)
-	req := instancemanager.ConfigFor(instance)
+	req := imapi.ConfigFor(instance)
 	rejected := map[string]string{}
 	answered, pending := false, false
 	var changed []string

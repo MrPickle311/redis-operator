@@ -4,14 +4,15 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/MrPickle311/redis-operator/internal/instancemanager"
+	"github.com/MrPickle311/redis-operator/internal/imapi"
 	"github.com/MrPickle311/redis-operator/internal/slots"
 )
 
 // clusterAction is a command of the Instance Manager API for one node.
 type clusterAction struct {
-	host, command string
-	req           instancemanager.ClusterRequest
+	host    string
+	command imapi.ClusterCommand
+	req     imapi.ClusterRequest
 }
 
 // slotRange returns the slots of shard: an equal part of all of them, see slots.Share.
@@ -58,7 +59,7 @@ func planMeet(t topology) []clusterAction {
 	}
 	var actions []clusterAction
 	for _, node := range nodes[1:] {
-		actions = append(actions, clusterAction{nodes[0].host, "meet", instancemanager.ClusterRequest{Host: node.host}})
+		actions = append(actions, clusterAction{nodes[0].host, imapi.ClusterMeet, imapi.ClusterRequest{Host: node.host}})
 	}
 	return actions
 }
@@ -73,8 +74,8 @@ func planAddSlots(t topology, shards int32) []clusterAction {
 		first, end := slots.Share(shard, shards)
 		free := !slices.ContainsFunc(t.owners[first:end], func(o int) bool { return o >= 0 })
 		if len(members) > 0 && t.master(shard) == nil && !t.assigned[shard] && free {
-			actions = append(actions, clusterAction{members[0].host, "addslots",
-				instancemanager.ClusterRequest{Slots: slotRange(shard, shards)}})
+			actions = append(actions, clusterAction{members[0].host, imapi.ClusterAddSlots,
+				imapi.ClusterRequest{Slots: slotRange(shard, shards)}})
 		}
 	}
 	return actions
@@ -93,8 +94,8 @@ func planReplicate(t topology, shards int32) []clusterAction {
 		for _, node := range t.members(shard) {
 			if node.status.NodeID != master.status.NodeID && len(node.status.Slots) == 0 &&
 				(node.status.MasterID != master.status.NodeID || node.status.StaleMaster) {
-				actions = append(actions, clusterAction{node.host, "replicate",
-					instancemanager.ClusterRequest{NodeID: master.status.NodeID}})
+				actions = append(actions, clusterAction{node.host, imapi.ClusterReplicate,
+					imapi.ClusterRequest{NodeID: master.status.NodeID}})
 			}
 		}
 	}
@@ -120,7 +121,7 @@ func planForget(t topology, shards, perShard int32) []clusterAction {
 	for _, node := range t.nodes {
 		for _, id := range node.status.Nodes {
 			if !live[id] {
-				actions = append(actions, clusterAction{node.host, "forget", instancemanager.ClusterRequest{NodeID: id}})
+				actions = append(actions, clusterAction{node.host, imapi.ClusterForget, imapi.ClusterRequest{NodeID: id}})
 			}
 		}
 	}

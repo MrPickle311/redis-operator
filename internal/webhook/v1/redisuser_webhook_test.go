@@ -28,7 +28,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	redisv1 "github.com/MrPickle311/redis-operator/api/v1"
-	"github.com/MrPickle311/redis-operator/internal/instancemanager"
+	"github.com/MrPickle311/redis-operator/internal/imapi"
 )
 
 func newUser(name, target, username string) *redisv1.RedisUser {
@@ -96,7 +96,7 @@ var _ = Describe("RedisUser Webhook", func() {
 
 	It("turns away a username of the external ACL of the instance", func() {
 		acl := &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: instancemanager.ACLSecretName("cache"), Namespace: "default"},
+			ObjectMeta: metav1.ObjectMeta{Name: imapi.ACLSecretName("cache"), Namespace: "default"},
 			Data:       map[string][]byte{"external.acl": []byte("user app on #0123 ~* +@all\n")},
 		}
 		_, err := validator(newInstance("cache"), acl).ValidateCreate(ctx, newUser("app", "cache", ""))

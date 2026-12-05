@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/redis/go-redis/v9"
+
+	"github.com/MrPickle311/redis-operator/internal/imapi"
 )
 
 func TestParseACL(t *testing.T) {
@@ -28,7 +30,7 @@ func TestParseACL(t *testing.T) {
 }
 
 func TestACLDigestTellsContentsApart(t *testing.T) {
-	if ACLDigest([]byte("user a on")) == ACLDigest([]byte("user b on")) || ACLDigest(nil) != ACLDigest([]byte{}) {
+	if imapi.ACLDigest([]byte("user a on")) == imapi.ACLDigest([]byte("user b on")) || imapi.ACLDigest(nil) != imapi.ACLDigest([]byte{}) {
 		t.Error("ACLDigest() does not identify the content")
 	}
 }
@@ -42,7 +44,7 @@ func TestSyncACLOnRedis(t *testing.T) {
 	ctx := context.Background()
 	rdb := redis.NewClient(&redis.Options{Addr: addr})
 	defer func() { _ = rdb.Close() }()
-	for _, user := range []string{OperatorUser, "by-hand"} {
+	for _, user := range []string{imapi.OperatorUser, "by-hand"} {
 		if err := rdb.Do(ctx, "ACL", "SETUSER", user, "on", ">x", "+ping").Err(); err != nil {
 			t.Fatal(err)
 		}
@@ -61,7 +63,7 @@ func TestSyncACLOnRedis(t *testing.T) {
 		t.Errorf("rejected = %v, want only the user with a rule Redis does not know", rejected)
 	}
 	names, _ := rdb.Do(ctx, "ACL", "USERS").StringSlice()
-	if !slices.Contains(names, "app") || slices.Contains(names, "by-hand") || !slices.Contains(names, OperatorUser) {
+	if !slices.Contains(names, "app") || slices.Contains(names, "by-hand") || !slices.Contains(names, imapi.OperatorUser) {
 		t.Errorf("users = %v, want app and the internal ones, and no user added by hand", names)
 	}
 
@@ -76,5 +78,5 @@ func TestSyncACLOnRedis(t *testing.T) {
 }
 
 func sha256Hex(password string) string {
-	return ACLDigest([]byte(password))
+	return imapi.ACLDigest([]byte(password))
 }

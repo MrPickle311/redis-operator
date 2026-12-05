@@ -5,11 +5,13 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/MrPickle311/redis-operator/internal/imapi"
 )
 
 var testAuth = internalAuth{operatorPassword: "op-secret", replicationPassword: "repl-secret"}
 
-var testOptions = Options{Databases: 16, IOThreads: 1}
+var testOptions = imapi.Options{Databases: 16, IOThreads: 1}
 
 func TestRedisConfigCreatesTheInternalUsers(t *testing.T) {
 	conf := redisConfig(testAuth, testOptions, 0, "noeviction", "", false)
@@ -49,7 +51,7 @@ func TestRedisConfigSetsTheMemoryLimit(t *testing.T) {
 }
 
 func TestRedisConfigSetsTheStartupOptions(t *testing.T) {
-	conf := redisConfig(testAuth, Options{Databases: 32, IOThreads: 4}, 0, "noeviction", "", false)
+	conf := redisConfig(testAuth, imapi.Options{Databases: 32, IOThreads: 4}, 0, "noeviction", "", false)
 	for _, line := range []string{"databases 32", "io-threads 4"} {
 		if !hasLine(conf, line) {
 			t.Errorf("redis.conf has no line %q:\n%s", line, conf)
@@ -174,8 +176,8 @@ func TestReadInternalAuth(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := t.TempDir()
-			writeFile(t, dir, OperatorPasswordKey, "op-secret")
-			writeFile(t, dir, ReplicationPasswordKey, tt.replicationPassword)
+			writeFile(t, dir, imapi.OperatorPasswordKey, "op-secret")
+			writeFile(t, dir, imapi.ReplicationPasswordKey, tt.replicationPassword)
 
 			auth, err := readInternalAuth(dir)
 			if (err != nil) != tt.wantErr {

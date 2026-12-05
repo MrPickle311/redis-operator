@@ -11,7 +11,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	redisv1 "github.com/MrPickle311/redis-operator/api/v1"
-	"github.com/MrPickle311/redis-operator/internal/instancemanager"
+	"github.com/MrPickle311/redis-operator/internal/imapi"
 )
 
 // safeStartPollInterval is how often the operator checks a starting primary,
@@ -39,7 +39,7 @@ func (r *RedisInstanceReconciler) reconcileSafeStart(ctx context.Context, instan
 	callCtx, cancel := context.WithTimeout(ctx, failoverCallTimeout)
 	primary, err := r.InstanceManager.Status(callCtx, host)
 	cancel()
-	if err != nil || primary.Role != instancemanager.RoleMaster || !primary.AwaitingApproval {
+	if err != nil || primary.Role != imapi.RoleMaster || !primary.AwaitingApproval {
 		return safeStartPollInterval, nil // still starting
 	}
 
@@ -68,7 +68,7 @@ func (r *RedisInstanceReconciler) reconcileSafeStart(ctx context.Context, instan
 //
 // After a restart Redis takes a new replication ID, so the offsets of the
 // replicas tell nothing then; only the size and the origin of the dataset do.
-func safeStartRejection(primary instancemanager.InstanceStatus, replicas []candidate, persistence redisv1.Persistence) string {
+func safeStartRejection(primary imapi.InstanceStatus, replicas []candidate, persistence redisv1.Persistence) string {
 	if len(replicas) == 0 {
 		return "" // nothing better to promote
 	}

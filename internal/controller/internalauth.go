@@ -16,7 +16,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	redisv1 "github.com/MrPickle311/redis-operator/api/v1"
-	"github.com/MrPickle311/redis-operator/internal/instancemanager"
+	"github.com/MrPickle311/redis-operator/internal/imapi"
 )
 
 // ensureInternalAuthSecret creates the Secret with the passwords of the
@@ -44,7 +44,7 @@ func ensureInternalAuth(ctx context.Context, c client.Client, scheme *runtime.Sc
 		if secret.Data == nil {
 			secret.Data = map[string][]byte{}
 		}
-		for _, key := range []string{instancemanager.OperatorPasswordKey, instancemanager.ReplicationPasswordKey} {
+		for _, key := range []string{imapi.OperatorPasswordKey, imapi.ReplicationPasswordKey} {
 			if len(secret.Data[key]) == 0 {
 				secret.Data[key] = []byte(rand.Text())
 			}

@@ -13,6 +13,7 @@ import (
 
 	"github.com/redis/go-redis/v9"
 
+	"github.com/MrPickle311/redis-operator/internal/imapi"
 	"github.com/MrPickle311/redis-operator/internal/slots"
 )
 
@@ -67,15 +68,15 @@ func TestClusterCommandsOnRedis(t *testing.T) {
 	a, b := nodes[0], nodes[1]
 	hostB := strings.Split(hosts, ",")[1]
 
-	run := func(name string, command func(context.Context, *redis.Client, ClusterRequest) (bool, error),
-		rdb *redis.Client, req ClusterRequest, want bool) {
+	run := func(name string, command func(context.Context, *redis.Client, imapi.ClusterRequest) (bool, error),
+		rdb *redis.Client, req imapi.ClusterRequest, want bool) {
 		t.Helper()
 		changed, err := command(ctx, rdb, req)
 		if err != nil || changed != want {
 			t.Fatalf("%s(%+v) = %v, %v, want changed %v", name, req, changed, err, want)
 		}
 	}
-	status := func(rdb *redis.Client) *ClusterStatus {
+	status := func(rdb *redis.Client) *imapi.ClusterStatus {
 		t.Helper()
 		status, err := readStatus(ctx, rdb)
 		if err != nil || status.Cluster == nil {
@@ -92,22 +93,22 @@ func TestClusterCommandsOnRedis(t *testing.T) {
 		}
 	}
 
-	run("clusterAddSlots", clusterAddSlots, a, ClusterRequest{Slots: "0-16383"}, true)
-	run("clusterAddSlots", clusterAddSlots, a, ClusterRequest{Slots: "0-16383"}, false)
-	if _, err := clusterAddSlots(ctx, a, ClusterRequest{Slots: "0-100"}); err == nil {
+	run("clusterAddSlots", clusterAddSlots, a, imapi.ClusterRequest{Slots: "0-16383"}, true)
+	run("clusterAddSlots", clusterAddSlots, a, imapi.ClusterRequest{Slots: "0-16383"}, false)
+	if _, err := clusterAddSlots(ctx, a, imapi.ClusterRequest{Slots: "0-100"}); err == nil {
 		t.Error("clusterAddSlots() gave other slots to a node that serves some")
 	}
-	if _, err := clusterAddSlots(ctx, b, ClusterRequest{Slots: "100"}); err == nil {
+	if _, err := clusterAddSlots(ctx, b, imapi.ClusterRequest{Slots: "100"}); err == nil {
 		t.Error("clusterAddSlots() took a slot that is not a range")
 	}
 
-	run("clusterMeet", clusterMeet, a, ClusterRequest{Host: hostB}, true)
+	run("clusterMeet", clusterMeet, a, imapi.ClusterRequest{Host: hostB}, true)
 	eventually("the nodes know each other", func() bool { return len(status(b).Nodes) == 2 })
-	run("clusterMeet", clusterMeet, a, ClusterRequest{Host: hostB}, false)
+	run("clusterMeet", clusterMeet, a, imapi.ClusterRequest{Host: hostB}, false)
 
 	idA, idB := status(a).NodeID, status(b).NodeID
-	run("clusterReplicate", clusterReplicate, b, ClusterRequest{NodeID: idA}, true)
-	run("clusterReplicate", clusterReplicate, b, ClusterRequest{NodeID: idA}, false)
+	run("clusterReplicate", clusterReplicate, b, imapi.ClusterRequest{NodeID: idA}, true)
+	run("clusterReplicate", clusterReplicate, b, imapi.ClusterRequest{NodeID: idA}, false)
 	eventually("b replicates a and the cluster is ok", func() bool {
 		s := status(b)
 		return s.MasterID == idA && s.State == "ok"
@@ -117,19 +118,19 @@ func TestClusterCommandsOnRedis(t *testing.T) {
 		return reflect.DeepEqual(s.Slots, []string{"0-16383"}) && s.State == "ok"
 	})
 
-	run("clusterFailover", clusterFailover, a, ClusterRequest{}, false) // already the master
+	run("clusterFailover", clusterFailover, a, imapi.ClusterRequest{}, false) // already the master
 	eventually("b synced with a", func() bool {
 		info, _ := b.InfoMap(ctx, "replication").Result()
 		return initialSyncDone(info["Replication"])
 	})
-	run("clusterFailover", clusterFailover, b, ClusterRequest{}, true)
+	run("clusterFailover", clusterFailover, b, imapi.ClusterRequest{}, true)
 	eventually("b took over the slots", func() bool {
 		s := status(b)
 		return reflect.DeepEqual(s.Slots, []string{"0-16383"}) && status(a).MasterID == idB
 	})
 	eventually("a sees b as the master", func() bool { return slices.Equal(status(a).Masters, []string{idB}) })
 
-	run("clusterForget", clusterForget, b, ClusterRequest{NodeID: "0000000000000000000000000000000000000000"}, false)
+	run("clusterForget", clusterForget, b, imapi.ClusterRequest{NodeID: "0000000000000000000000000000000000000000"}, false)
 }
 
 // TestSlotMigrationOnRedis needs two fresh Redis nodes like
@@ -149,7 +150,7 @@ func TestSlotMigrationOnRedis(t *testing.T) {
 	}
 	a, b := nodes[0], nodes[1]
 	hostB := strings.Split(hosts, ",")[1]
-	status := func(rdb *redis.Client) *ClusterStatus {
+	status := func(rdb *redis.Client) *imapi.ClusterStatus {
 		t.Helper()
 		status, err := readClusterStatus(ctx, rdb)
 		if err != nil {
@@ -163,9 +164,9 @@ func TestSlotMigrationOnRedis(t *testing.T) {
 			t.Fatalf("%s = %v, %v, want changed %v", name, changed, err, want)
 		}
 	}
-	changed, err := clusterAddSlots(ctx, a, ClusterRequest{Slots: "0-16383"})
+	changed, err := clusterAddSlots(ctx, a, imapi.ClusterRequest{Slots: "0-16383"})
 	must("clusterAddSlots()", changed, err, true)
-	changed, err = clusterMeet(ctx, a, ClusterRequest{Host: hostB})
+	changed, err = clusterMeet(ctx, a, imapi.ClusterRequest{Host: hostB})
 	must("clusterMeet()", changed, err, true)
 	deadline := time.Now().Add(30 * time.Second)
 	for status(b).State != "ok" || len(status(a).Nodes) != 2 {
@@ -180,15 +181,15 @@ func TestSlotMigrationOnRedis(t *testing.T) {
 	for i := range 250 {
 		a.Set(ctx, fmt.Sprintf("{m}:%d", i), i, 0)
 	}
-	changed, err = clusterImporting(ctx, b, ClusterRequest{Slot: slot, NodeID: idA})
+	changed, err = clusterImporting(ctx, b, imapi.ClusterRequest{Slot: slot, NodeID: idA})
 	must("clusterImporting()", changed, err, true)
-	changed, err = clusterImporting(ctx, b, ClusterRequest{Slot: slot, NodeID: idA})
+	changed, err = clusterImporting(ctx, b, imapi.ClusterRequest{Slot: slot, NodeID: idA})
 	must("clusterImporting() again", changed, err, false)
 	if status(b).Importing[slot] != idA {
 		t.Fatalf("b imports %v, want slot %d from a", status(b).Importing, slot)
 	}
 
-	response, err := clusterMigrate(ctx, a, ClusterRequest{Slot: slot, Host: hostB, NodeID: idB}, time.Minute)
+	response, err := clusterMigrate(ctx, a, imapi.ClusterRequest{Slot: slot, Host: hostB, NodeID: idB}, time.Minute)
 	if err != nil || !response.Done || !response.Changed {
 		t.Fatalf("clusterMigrate() = %+v, %v, want done", response, err)
 	}
@@ -196,9 +197,9 @@ func TestSlotMigrationOnRedis(t *testing.T) {
 		t.Fatalf("a migrates %v, want slot %d to b", status(a).Migrating, slot)
 	}
 	for _, rdb := range []*redis.Client{b, a} {
-		changed, err = clusterSetNode(ctx, rdb, ClusterRequest{Slot: slot, NodeID: idB})
+		changed, err = clusterSetNode(ctx, rdb, imapi.ClusterRequest{Slot: slot, NodeID: idB})
 		must("clusterSetNode()", changed, err, true)
-		changed, err = clusterSetNode(ctx, rdb, ClusterRequest{Slot: slot, NodeID: idB})
+		changed, err = clusterSetNode(ctx, rdb, imapi.ClusterRequest{Slot: slot, NodeID: idB})
 		must("clusterSetNode() again", changed, err, false)
 	}
 	if got := b.Get(ctx, "{m}:249").Val(); got != "249" {
@@ -207,14 +208,14 @@ func TestSlotMigrationOnRedis(t *testing.T) {
 	if s := status(a); len(s.Migrating) != 0 || slots.Contains(s.Slots, slot) {
 		t.Fatalf("a still has slot %d: %+v", slot, s)
 	}
-	response, err = clusterMigrate(ctx, a, ClusterRequest{Slot: slot, Host: hostB, NodeID: idB}, time.Minute)
+	response, err = clusterMigrate(ctx, a, imapi.ClusterRequest{Slot: slot, Host: hostB, NodeID: idB}, time.Minute)
 	if err != nil || !response.Done || response.Changed {
 		t.Fatalf("clusterMigrate() of a slot moved already = %+v, %v", response, err)
 	}
 	// A node that does not serve the slot, while the target does not either,
 	// e.g. an old master after a failover, must not report it done.
 	other := int(a.ClusterKeySlot(ctx, "{o}").Val())
-	if response, err := clusterMigrate(ctx, b, ClusterRequest{Slot: other, Host: hostB, NodeID: idB}, time.Minute); err == nil ||
+	if response, err := clusterMigrate(ctx, b, imapi.ClusterRequest{Slot: other, Host: hostB, NodeID: idB}, time.Minute); err == nil ||
 		response.Done {
 		t.Fatalf("clusterMigrate() of slot %d that a serves = %+v, %v, want an error", other, response, err)
 	}
@@ -223,7 +224,7 @@ func TestSlotMigrationOnRedis(t *testing.T) {
 	busy := int(a.ClusterKeySlot(ctx, "{n}").Val())
 	a.Set(ctx, "{n}:1", "on a", 0)
 	a.Set(ctx, "{n}:2", "on a", 0)
-	changed, err = clusterImporting(ctx, b, ClusterRequest{Slot: busy, NodeID: idA})
+	changed, err = clusterImporting(ctx, b, imapi.ClusterRequest{Slot: busy, NodeID: idA})
 	must("clusterImporting()", changed, err, true)
 	conn := b.Conn()
 	defer func() { _ = conn.Close() }()
@@ -233,8 +234,8 @@ func TestSlotMigrationOnRedis(t *testing.T) {
 	if err := conn.Set(ctx, "{n}:2", "on b", 0).Err(); err != nil {
 		t.Fatal(err)
 	}
-	_, err = clusterMigrate(ctx, a, ClusterRequest{Slot: busy, Host: hostB, NodeID: idB}, time.Minute)
-	if !errors.Is(err, ErrBusyKey) || !strings.Contains(err.Error(), `BUSYKEY: key "{n}:2"`) {
+	_, err = clusterMigrate(ctx, a, imapi.ClusterRequest{Slot: busy, Host: hostB, NodeID: idB}, time.Minute)
+	if !errors.Is(err, imapi.ErrBusyKey) || !strings.Contains(err.Error(), `BUSYKEY: key "{n}:2"`) {
 		t.Fatalf("clusterMigrate() onto a key of the target = %v, want BUSYKEY naming {n}:2", err)
 	}
 	if got := a.Get(ctx, "{n}:2").Val(); got != "on a" {

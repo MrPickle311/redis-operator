@@ -12,6 +12,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	redisv1 "github.com/MrPickle311/redis-operator/api/v1"
+	"github.com/MrPickle311/redis-operator/internal/imapi"
 )
 
 var instanceKey = types.NamespacedName{Namespace: "prod", Name: "cache"}
@@ -61,7 +62,7 @@ func TestWaitForInstanceInClusterModeNeedsNoPrimary(t *testing.T) {
 }
 
 func TestPodFQDN(t *testing.T) {
-	if got := PodFQDN("cache-1", "cache", "prod"); got != "cache-1.cache-hl.prod.svc" {
+	if got := imapi.PodFQDN("cache-1", "cache", "prod"); got != "cache-1.cache-hl.prod.svc" {
 		t.Errorf("PodFQDN() = %q", got)
 	}
 }

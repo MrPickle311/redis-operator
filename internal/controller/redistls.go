@@ -23,7 +23,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	redisv1 "github.com/MrPickle311/redis-operator/api/v1"
-	"github.com/MrPickle311/redis-operator/internal/instancemanager"
+	"github.com/MrPickle311/redis-operator/internal/imapi"
 	"github.com/MrPickle311/redis-operator/internal/pki"
 )
 
@@ -76,7 +76,7 @@ func mountRedisTLS(pod *corev1.Pod, instance *redisv1.RedisInstance) {
 	})
 	redis := &pod.Spec.Containers[0]
 	redis.VolumeMounts = append(redis.VolumeMounts, corev1.VolumeMount{
-		Name: redisTLSVolume, MountPath: instancemanager.TLSDir, ReadOnly: true,
+		Name: redisTLSVolume, MountPath: imapi.TLSDir, ReadOnly: true,
 	})
 }
 
@@ -161,7 +161,7 @@ func (r *RedisInstanceReconciler) serverCertificate(ctx context.Context, instanc
 		user := serverCert{
 			cert: secret.Data[corev1.TLSCertKey],
 			key:  secret.Data[corev1.TLSPrivateKeyKey],
-			ca:   secret.Data[instancemanager.CACertKey],
+			ca:   secret.Data[imapi.CACertKey],
 		}
 		if problem := validateUserCert(user, requiredDNSNames(instance)); problem != "" {
 			return serverCert{}, fmt.Sprintf("Secret %s: %s", ref.Name, problem), nil
@@ -265,7 +265,7 @@ func (r *RedisInstanceReconciler) ensureInstanceCA(ctx context.Context, instance
 		if err != nil {
 			return pki.KeyPair{}, err
 		}
-		secret.Data = map[string][]byte{instancemanager.CACertKey: ca.CertPEM, caKeyKey: ca.KeyPEM}
+		secret.Data = map[string][]byte{imapi.CACertKey: ca.CertPEM, caKeyKey: ca.KeyPEM}
 		if err := ctrl.SetControllerReference(instance, secret, r.Scheme); err != nil {
 			return pki.KeyPair{}, err
 		}
@@ -278,7 +278,7 @@ func (r *RedisInstanceReconciler) ensureInstanceCA(ctx context.Context, instance
 	if err != nil {
 		return pki.KeyPair{}, err
 	}
-	return pki.KeyPair{CertPEM: secret.Data[instancemanager.CACertKey], KeyPEM: secret.Data[caKeyKey]}, nil
+	return pki.KeyPair{CertPEM: secret.Data[imapi.CACertKey], KeyPEM: secret.Data[caKeyKey]}, nil
 }
 
 // ensureRedisTLSSecret writes the TLS Secret the Pods mount:
@@ -294,9 +294,9 @@ func (r *RedisInstanceReconciler) ensureRedisTLSSecret(ctx context.Context, inst
 		if err := ctrl.SetControllerReference(instance, secret, r.Scheme); err != nil {
 			return err
 		}
-		replicationCert, replicationKey := secret.Data[instancemanager.TLSReplicationCert], secret.Data[instancemanager.TLSReplicationKey]
+		replicationCert, replicationKey := secret.Data[imapi.TLSReplicationCert], secret.Data[imapi.TLSReplicationKey]
 		if needsNewReplicationCert(replicationCert, ca, time.Now()) {
-			cert, err := pki.IssueClientCert(ca, instancemanager.ReplicationUser, serverCertValidity)
+			cert, err := pki.IssueClientCert(ca, imapi.ReplicationUser, serverCertValidity)
 			if err != nil {
 				return err
 			}
@@ -310,12 +310,12 @@ func (r *RedisInstanceReconciler) ensureRedisTLSSecret(ctx context.Context, inst
 
 		secret.Type = corev1.SecretTypeTLS
 		secret.Data = map[string][]byte{
-			corev1.TLSCertKey:                  server.cert,
-			corev1.TLSPrivateKeyKey:            server.key,
-			instancemanager.CACertKey:          server.ca,
-			instancemanager.TLSReplicationCert: replicationCert,
-			instancemanager.TLSReplicationKey:  replicationKey,
-			instancemanager.TLSTrustedCAs:      trusted,
+			corev1.TLSCertKey:        server.cert,
+			corev1.TLSPrivateKeyKey:  server.key,
+			imapi.CACertKey:          server.ca,
+			imapi.TLSReplicationCert: replicationCert,
+			imapi.TLSReplicationKey:  replicationKey,
+			imapi.TLSTrustedCAs:      trusted,
 		}
 		return nil
 	})
@@ -345,7 +345,7 @@ func needsNewReplicationCert(cert []byte, ca pki.KeyPair, now time.Time) bool {
 // needsNewRedisCert reports whether the Secret has no certificate yet, one
 // from another CA, for other names, or in the last third of its lifetime.
 func needsNewRedisCert(secret *corev1.Secret, ca pki.KeyPair, names []string, now time.Time) bool {
-	if !bytes.Equal(secret.Data[instancemanager.CACertKey], ca.CertPEM) {
+	if !bytes.Equal(secret.Data[imapi.CACertKey], ca.CertPEM) {
 		return true
 	}
 	certNames, err := pki.DNSNames(secret.Data[corev1.TLSCertKey])
