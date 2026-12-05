@@ -207,7 +207,36 @@ func rcSpecs(rcNamespace string, resharding bool) {
 			rcCLI, nodeFQDN(pod)))
 	}
 	before := map[string]map[int]bool{} // the slots of every shard before 3 → 4
-	var promoted string                 // the replica of rc-2 a promote waits for
+	// brake puts a slot on the way from the master of rc-0 to the master of
+	// rc-1, with a key both have: the operator finishes a slot on the way
+	// first, so it stops at the key with Migrating=False/Blocked, and
+	// status.slotMigration set, until release deletes the key on the target.
+	// It holds the resharding for as long as a spec needs it, however fast
+	// the slots move.
+	brake := func() (slot, key string, release func()) {
+		scaleOperator(0)
+		DeferCleanup(scaleOperator, 1)
+		source, target := primaryOf("rc-0"), primaryOf("rc-1")
+		for i := 0; key == ""; i++ {
+			if candidate := fmt.Sprintf("busy:%d", i); !strings.Contains(cli("client", nodeFQDN(source), "get", candidate), "MOVED") {
+				key = candidate
+			}
+		}
+		slot = cli("client", nodeFQDN(source), "cluster", "keyslot", key)
+		Expect(cli("client", nodeFQDN(source), "set", key, "source")).To(Equal("OK"))
+		Expect(cli("client", nodeFQDN(target), "cluster", "setslot", slot, "importing",
+			cli("client", nodeFQDN(source), "cluster", "myid"))).To(Equal("OK"))
+		Expect(shell(fmt.Sprintf(`printf 'ASKING\nSET %s target\n' | %s -h %s`, key, rcCLI, nodeFQDN(target)))).To(Equal("OK\nOK"))
+		scaleOperator(1)
+		Eventually(func() string { return condition("Migrating", "reason") }).Should(Equal("Blocked"))
+		return slot, key, func() {
+			Expect(shell(fmt.Sprintf(`printf 'ASKING\nDEL %s\n' | %s -h %s`, key, rcCLI, nodeFQDN(target)))).To(Equal("OK\n1"))
+		}
+	}
+	var brakeSlot, brakeKey string // the slot and key of the brake from decision 5 on
+	var releaseBrake func()
+	var rc3IDs []string // the node IDs of rc-3, which the others forget once it goes
+	var promoted string // the replica of rc-2 a promote waits for
 
 	BeforeAll(func() {
 		Expect(loadImageIntoKind(redisImage)).To(Succeed())
@@ -376,80 +405,59 @@ func rcSpecs(rcNamespace string, resharding bool) {
 	})
 
 	It("rejects a change of shards while slots move (decision 5)", func() {
-		Expect(condition("Migrating", "status")).To(Equal("True"), "the slots moved before this spec")
+		// Holds the resharding for this and the next specs, which need slots
+		// on the way: else every slot may have moved before they run.
+		brakeSlot, brakeKey, releaseBrake = brake()
+		Expect(get("rediscluster", rcName, "{.status.slotMigration.slotsToMove}")).NotTo(BeEmpty())
 		_, err := kubectl("patch", "rediscluster", rcName, "-n", rcNamespace, "--type=merge", "-p", `{"spec":{"shards":5}}`)
 		Expect(err).To(MatchError(ContainSubstring("spec.shards cannot change while slots move between shards")))
 		Expect(get("rediscluster", rcName, "{.spec.shards}")).To(Equal("4"))
 	})
 
 	It("holds a promote back while slots move (decision 3)", func() {
-		Expect(condition("Migrating", "status")).To(Equal("True"), "the slots moved before this spec")
+		Expect(condition("Migrating", "reason")).To(Equal("Blocked"), "the brake holds the slots")
 		master := primaryOf("rc-2")
 		promoted = replicaOf("rc-2")
 		_, err := kubectl("annotate", "redisinstance", "rc-2", "-n", rcNamespace, "redis.operator.com/promote="+promoted, "--overwrite")
 		Expect(err).NotTo(HaveOccurred())
 		Consistently(func() string { return primaryOf("rc-2") }, 20*time.Second).Should(Equal(master))
-		Expect(condition("Migrating", "status")).To(Equal("True"))
+		Expect(get("rediscluster", rcName, "{.status.slotMigration.slotsToMove}")).NotTo(BeEmpty())
 	})
 
 	It("moves no slot while an instance of a shard is not Ready (decision 3)", func() {
-		Expect(condition("Migrating", "status")).To(Equal("True"), "the slots moved before this spec")
+		Expect(condition("Migrating", "reason")).To(Equal("Blocked"), "the brake holds the slots")
 		_, err := kubectl("delete", "pod", replicaOf("rc-1"), "-n", rcNamespace, "--wait=false")
 		Expect(err).NotTo(HaveOccurred())
 		Eventually(func() string { return condition("Migrating", "message") }, 2*time.Minute, time.Second).
 			Should(HaveSuffix("waiting for every instance of every shard to be Ready, without a master moving"))
-		Eventually(func() string { return condition("Migrating", "reason") }, 3*time.Minute).Should(Equal("Moving"))
+		// Once Ready, the operator tries the slot again and stops at the brake.
+		Eventually(func() string { return condition("Migrating", "reason") }, 3*time.Minute).Should(Equal("Blocked"))
 	})
 
 	It("goes on after a restart of the operator, from the master that took over the source", func() {
-		Expect(condition("Migrating", "status")).To(Equal("True"), "the slots moved before this spec")
+		Expect(condition("Migrating", "reason")).To(Equal("Blocked"), "the brake holds its slot on the way")
 		scaleOperator(0)
 		DeferCleanup(scaleOperator, 1)
-
-		By("finding the slot on the way, or putting one on the way like a stopped move")
-		var slot int
-		var source string
-		if m := regexp.MustCompile(`\[(\d+)-<-([0-9a-f]{40})\]`).FindStringSubmatch(myself("rc-3-0")); m != nil {
-			slot, _ = strconv.Atoi(m[1])
-			for _, line := range strings.Split(cli("client", nodeFQDN("rc-3-0"), "cluster", "nodes"), "\n") {
-				if fields := strings.Fields(line); len(fields) > 1 && fields[0] == m[2] {
-					_, hostname, _ := strings.Cut(fields[1], ",")
-					source, _, _ = strings.Cut(hostname, ".")
-				}
-			}
-		} else {
-			// The slot the operator moves next: the highest of the first shard
-			// with more than its share, so no slot moves twice.
-			for _, shard := range []string{"rc-0", "rc-1", "rc-2"} {
-				if slots := slotsOf(primaryOf(shard)); len(slots) > 4096 && source == "" {
-					source = primaryOf(shard)
-					for s := range slots {
-						slot = max(slot, s)
-					}
-				}
-			}
-			Expect(cli("client", nodeFQDN("rc-3-0"), "cluster", "setslot", strconv.Itoa(slot), "importing",
-				cli("client", nodeFQDN(source), "cluster", "myid"))).To(Equal("OK"))
-			Expect(cli("client", nodeFQDN(source), "cluster", "setslot", strconv.Itoa(slot), "migrating",
-				cli("client", nodeFQDN("rc-3-0"), "cluster", "myid"))).To(Equal("OK"))
-		}
-		Expect(source).To(MatchRegexp(`^rc-[0-2]-\d$`))
-		_, _ = fmt.Fprintf(GinkgoWriter, "Slot %d is on the way from %s\n", slot, source)
+		source, replica := primaryOf("rc-0"), replicaOf("rc-0")
+		Expect(myself(source)).To(ContainSubstring("["+brakeSlot+"->-"), "the source migrates the slot of the brake")
 
 		By("deleting the Pod of the source, so its replica takes over without the flag")
-		shard := source[:strings.LastIndex(source, "-")]
-		replica := replicaOf(shard)
 		_, err := kubectl("delete", "pod", source, "-n", rcNamespace, "--wait=true")
 		Expect(err).NotTo(HaveOccurred())
 		Eventually(func() string { return cli("client", nodeFQDN(replica), "role") }, 2*time.Minute).Should(HavePrefix("master"))
 		Expect(myself(replica)).NotTo(ContainSubstring("->-"), "a failover keeps no MIGRATING flag")
 
-		By("starting the operator, which moves the slot on from the new master")
-		served := len(slotsOf("rc-3-0"))
+		By("starting the operator, which goes on from the new master and stops at the key again")
 		scaleOperator(1)
-		Eventually(func() bool { return slotsOf("rc-3-0")[slot] }, 5*time.Minute).Should(BeTrue())
-		Eventually(func() int { return len(slotsOf("rc-3-0")) }).Should(BeNumerically(">", served))
-		Eventually(func() string { return primaryOf(shard) }).Should(Equal(replica))
+		Eventually(func() string { return myself(replica) }, 5*time.Minute).Should(ContainSubstring("[" + brakeSlot + "->-"))
+		Expect(condition("Migrating", "reason")).To(Equal("Blocked"))
+
+		By("releasing the brake: the slot goes on from the new master, with the key it has")
+		releaseBrake()
+		slot, _ := strconv.Atoi(brakeSlot)
+		Eventually(func() bool { return slotsOf(primaryOf("rc-1"))[slot] }).Should(BeTrue())
+		Expect(cli("client", seed, "-c", "get", brakeKey)).To(Equal("source"))
+		Eventually(func() string { return primaryOf("rc-0") }).Should(Equal(replica))
 	})
 
 	It("moves only the share of the new shard, one slot at a time, and loses no key (decisions 1, 8)", func() {
@@ -459,9 +467,13 @@ func rcSpecs(rcNamespace string, resharding bool) {
 
 		By("checking that the old shards gave only slots, 4096 together, all to the new one")
 		moved := 0
+		braked, _ := strconv.Atoi(brakeSlot)
 		for _, shard := range []string{"rc-0", "rc-1", "rc-2"} {
 			after := slotsOf(primaryOf(shard))
 			for slot := range after {
+				if shard == "rc-1" && slot == braked {
+					continue // the brake moved it from rc-0 on purpose
+				}
 				Expect(before[shard]).To(HaveKey(slot), "%s took slot %d of another shard", shard, slot)
 			}
 			moved += len(before[shard]) - len(after)
@@ -516,37 +528,21 @@ func rcSpecs(rcNamespace string, resharding bool) {
 	})
 
 	It("stops at a key both shards have, and goes on once a person deletes one (decision 4)", func() {
-		scaleOperator(0)
-		DeferCleanup(scaleOperator, 1)
-		source, target := primaryOf("rc-0"), primaryOf("rc-1")
-		key := ""
-		for i := 0; key == ""; i++ {
-			if candidate := fmt.Sprintf("busy:%d", i); !strings.Contains(cli("client", nodeFQDN(source), "get", candidate), "MOVED") {
-				key = candidate
-			}
-		}
-		slot := cli("client", nodeFQDN(source), "cluster", "keyslot", key)
-		Expect(cli("client", nodeFQDN(source), "set", key, "source")).To(Equal("OK"))
-		Expect(cli("client", nodeFQDN(target), "cluster", "setslot", slot, "importing",
-			cli("client", nodeFQDN(source), "cluster", "myid"))).To(Equal("OK"))
-		Expect(shell(fmt.Sprintf(`printf 'ASKING\nSET %s target\n' | %s -h %s`, key, rcCLI, nodeFQDN(target)))).To(Equal("OK\nOK"))
-
-		scaleOperator(1)
-		Eventually(func() string { return condition("Migrating", "reason") }).Should(Equal("Blocked"))
+		slot, key, release := brake()
 		Expect(condition("Migrating", "status")).To(Equal("False"))
 		Expect(condition("Migrating", "message")).To(ContainSubstring(fmt.Sprintf(`key %q of slot %s exists on the target already`, key, slot)))
 		Expect(condition("Ready", "reason")).To(Equal("Resharding"))
-		Expect(cli("client", nodeFQDN(source), "get", key)).To(Equal("source"), "the key on the source stays")
+		Expect(cli("client", nodeFQDN(primaryOf("rc-0")), "get", key)).To(Equal("source"), "the key on the source stays")
 
 		By("deleting the key on the target, as a person would")
-		Expect(shell(fmt.Sprintf(`printf 'ASKING\nDEL %s\n' | %s -h %s`, key, rcCLI, nodeFQDN(target)))).To(Equal("OK\n1"))
+		release()
 		Eventually(func() string { return condition("Migrating", "reason") }).Should(Equal("Balanced"))
 		Eventually(clusterReady).Should(Equal("ok True"))
 		Expect(cli("client", seed, "-c", "get", key)).To(Equal("source"))
 	})
 
 	It("shrinks to 3 shards: the slots and keys leave rc-3, then its RedisInstance and PVCs go and the others forget it (decision 6)", func() {
-		ids := []string{cli("client", nodeFQDN("rc-3-0"), "cluster", "myid"), cli("client", nodeFQDN("rc-3-1"), "cluster", "myid")}
+		rc3IDs = []string{cli("client", nodeFQDN("rc-3-0"), "cluster", "myid"), cli("client", nodeFQDN("rc-3-1"), "cluster", "myid")}
 		Expect(kubectlApply(sampler("sampler-shrink", primaryOf("rc-3")))).To(Succeed())
 		_, err := kubectl("wait", "pod", "sampler-shrink", "-n", rcNamespace, "--for=condition=Ready", "--timeout=2m")
 		Expect(err).NotTo(HaveOccurred())
@@ -569,7 +565,7 @@ func rcSpecs(rcNamespace string, resharding bool) {
 			Expect(slotsOf(primaryOf(shard))).To(HaveLen([]int{5461, 5461, 5462}[shard[3]-'0']), shard)
 			for _, ordinal := range []string{"0", "1"} {
 				Eventually(func() string { return cli("client", nodeFQDN(shard+"-"+ordinal), "cluster", "nodes") }).
-					ShouldNot(SatisfyAny(ContainSubstring(ids[0]), ContainSubstring(ids[1])), "%s-%s still knows rc-3", shard, ordinal)
+					ShouldNot(SatisfyAny(ContainSubstring(rc3IDs[0]), ContainSubstring(rc3IDs[1])), "%s-%s still knows rc-3", shard, ordinal)
 			}
 		}
 		expectAllKeys()

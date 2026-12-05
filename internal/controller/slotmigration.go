@@ -30,18 +30,14 @@ const reshardBudget = 5 * time.Second
 // reshardRequeue is when the next reconcile goes on with the slots.
 const reshardRequeue = time.Second
 
-// Knobs of the resharding-cost experiment (docs/experiments/resharding-cost.md),
-// read once at start from the environment of the operator:
-//   - RESHARD_REFRESH: after a slot, read the status of "all" nodes one by one
-//     (default), only the source and target ("pair"), or all at once
-//     ("parallel");
-//   - MIGRATE_BATCH: keys per MIGRATE, 0 for the default of the Instance Manager.
+// RESHARD_REFRESH, a knob of the resharding-cost experiment
+// (docs/experiments/resharding-cost.md) read once at start from the
+// environment of the operator: after a slot, read the status of "all" nodes
+// one by one (default), only the source and target ("pair"), or all at once
+// ("parallel").
 //
-// ponytail: experiment knobs, not API; drop or promote to spec after the results.
-var (
-	reshardRefresh     = os.Getenv("RESHARD_REFRESH")
-	migrateBatchEnv, _ = strconv.Atoi(os.Getenv("MIGRATE_BATCH"))
-)
+// ponytail: experiment knob, not API; drop or promote after the results.
+var reshardRefresh = os.Getenv("RESHARD_REFRESH")
 
 // shardsIdle reports whether a slot may move while the first total shards
 // are as they are: every instance Ready and no master moving. Ready of a
@@ -146,7 +142,7 @@ func (r *RedisClusterReconciler) moveSlot(ctx context.Context, cluster *redisv1.
 	}
 	for {
 		result, err := im.Migrate(ctx, from.host,
-			instancemanager.ClusterRequest{Slot: move.slot, NodeID: to.status.NodeID, Host: to.host, Batch: migrateBatchEnv})
+			instancemanager.ClusterRequest{Slot: move.slot, NodeID: to.status.NodeID, Host: to.host})
 		if err != nil {
 			return false, err
 		}
