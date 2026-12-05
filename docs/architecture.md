@@ -1811,6 +1811,17 @@ time:** the masters give one vote per epoch, and none again for the same
 shard for twice `cluster-node-timeout`, so failovers of two shards at once
 lose votes and take half a minute or more each.
 
+**Done once every node knows.** A failover needs the votes of a majority of
+the masters only, so the replicas, and a master that knows the new one by
+an address lost on a restart, may still send the clients of the slots to
+the old master for a few seconds. The shard records the new master in
+`status.currentPrimary`, and so ends `status.targetPrimary`, only once
+every node of the cluster that answers lists it among those with slots
+(`masters` of the Instance Manager status). Until then a
+rolling update does not restart the old master, and no other shard starts
+its failover: restarting it at once left a node without a master for the
+slots, which answered `CLUSTERDOWN` for about 5 seconds.
+
 None of these starts while slots move between shards: the shard waits
 until `status.slotMigration` of the cluster is gone, see
 [Changing the number of shards](#changing-the-number-of-shards).

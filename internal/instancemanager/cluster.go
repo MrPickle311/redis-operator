@@ -56,6 +56,9 @@ type ClusterStatus struct {
 	// Nodes are the IDs of the nodes this one knows, itself included. A node
 	// still in the handshake of CLUSTER MEET has a temporary ID and is left out.
 	Nodes []string `json:"nodes"`
+	// Masters are the IDs of the nodes this one sees serving slots, itself
+	// included when it is one.
+	Masters []string `json:"masters,omitempty"`
 	// StaleMaster is set when this replica replicates from an address its
 	// master no longer has: Redis takes a new address of the master into the
 	// replication only from the master itself, not from the gossip of others.
@@ -193,6 +196,9 @@ func readClusterStatus(ctx context.Context, rdb *redis.Client) (*ClusterStatus, 
 	for _, node := range nodes {
 		if !slices.Contains(node.flags, "handshake") {
 			status.Nodes = append(status.Nodes, node.id)
+		}
+		if len(node.slots) > 0 {
+			status.Masters = append(status.Masters, node.id)
 		}
 		if slices.Contains(node.flags, "fail") || slices.Contains(node.flags, "fail?") {
 			status.Unreachable = append(status.Unreachable, node.id)

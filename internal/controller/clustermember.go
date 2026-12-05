@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -45,23 +46,32 @@ func clusterOf(instance *redisv1.RedisInstance) string {
 // PodDisruptionBudgets follow it. A node that does not answer changes nothing,
 // as a master that is down stays the master until a replica takes over. Two
 // nodes with slots, an old master back before it learns of the failover,
-// change nothing either.
+// change nothing either. Nor does a new master that a node of the cluster
+// does not list yet: CLUSTER FAILOVER needs the votes of a majority only, and
+// a node that has not heard of it, e.g. as it knows it by an address lost on
+// a restart, still sends clients to the old master, and answers CLUSTERDOWN
+// once a rolling update restarts it.
 func (r *RedisInstanceReconciler) observeShardPrimary(ctx context.Context, instance *redisv1.RedisInstance) error {
 	var pods corev1.PodList
-	if err := r.List(ctx, &pods, client.InNamespace(instance.Namespace), client.MatchingLabels(instanceSelector(instance))); err != nil {
+	if err := r.List(ctx, &pods, client.InNamespace(instance.Namespace), client.MatchingLabels(clusterSelector(clusterOf(instance)))); err != nil {
 		return err
 	}
-	var masters []string
+	var masters, masterIDs []string
+	var seen [][]string
 	for _, pod := range pods.Items {
 		if pod.Status.PodIP == "" || !pod.DeletionTimestamp.IsZero() {
 			continue
 		}
-		status, err := r.InstanceManager.Status(ctx, instancemanager.PodFQDN(pod.Name, instance.Name, instance.Namespace))
-		if err == nil && status.Cluster != nil && len(status.Cluster.Slots) > 0 {
-			masters = append(masters, pod.Name)
+		status, err := r.InstanceManager.Status(ctx, instancemanager.PodFQDN(pod.Name, pod.Labels[labelInstance], pod.Namespace))
+		if err != nil || status.Cluster == nil {
+			continue
+		}
+		seen = append(seen, status.Cluster.Masters)
+		if pod.Labels[labelInstance] == instance.Name && len(status.Cluster.Slots) > 0 {
+			masters, masterIDs = append(masters, pod.Name), append(masterIDs, status.Cluster.NodeID)
 		}
 	}
-	if len(masters) == 1 {
+	if len(masters) == 1 && !slices.ContainsFunc(seen, func(m []string) bool { return !slices.Contains(m, masterIDs[0]) }) {
 		instance.Status.CurrentPrimary = masters[0]
 	}
 	return nil
@@ -113,8 +123,9 @@ func (r *RedisInstanceReconciler) startClusterFailover(ctx context.Context, inst
 }
 
 // finishClusterFailover ends the failover in status.targetPrimary once target
-// is the master, or gives up after switchoverTimeout: Redis drops a manual
-// failover that did not finish in 5 seconds.
+// is the master, see observeShardPrimary, or gives up after
+// switchoverTimeout: Redis drops a manual failover that did not finish in 5
+// seconds.
 func (r *RedisInstanceReconciler) finishClusterFailover(ctx context.Context, instance *redisv1.RedisInstance) {
 	target := instance.Status.TargetPrimary
 	if target == "" {

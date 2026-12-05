@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -126,6 +127,7 @@ func TestClusterCommandsOnRedis(t *testing.T) {
 		s := status(b)
 		return reflect.DeepEqual(s.Slots, []string{"0-16383"}) && status(a).MasterID == idB
 	})
+	eventually("a sees b as the master", func() bool { return slices.Equal(status(a).Masters, []string{idB}) })
 
 	run("clusterForget", clusterForget, b, ClusterRequest{NodeID: "0000000000000000000000000000000000000000"}, false)
 }
