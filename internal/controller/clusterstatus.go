@@ -15,6 +15,15 @@ import (
 // total shards, the state of the cluster and the conditions SlotsCovered and
 // Ready. A shard without a master keeps the slots it had, see planCluster.
 func setClusterStatus(cluster *redisv1.RedisCluster, t topology, total int32, shardsReady bool) {
+	served := setShardStatuses(cluster, t, total)
+	covered := setCoveredCondition(cluster, served)
+	setClusterReadyCondition(cluster, covered, shardsReady)
+}
+
+// setShardStatuses records the master and the slots of every one of the
+// first total shards, and the state of the cluster as the first master tells
+// it. It returns the slots the masters serve.
+func setShardStatuses(cluster *redisv1.RedisCluster, t topology, total int32) []string {
 	previous := map[string]string{}
 	for _, s := range cluster.Status.Shards {
 		previous[s.Name] = s.Slots
@@ -27,51 +36,62 @@ func setClusterStatus(cluster *redisv1.RedisCluster, t topology, total int32, sh
 		if master := t.master(shard); master != nil {
 			status.Primary, status.Slots = master.pod, strings.Join(master.status.Slots, ",")
 			served = append(served, master.status.Slots...)
-			// A master tells the state of the cluster as it sees it.
 			if cluster.Status.ClusterState == "" {
 				cluster.Status.ClusterState = master.status.State
 			}
 		}
 		cluster.Status.Shards = append(cluster.Status.Shards, status)
 	}
+	return served
+}
 
-	covered := metav1.Condition{
-		Type:               redisv1.ConditionSlotsCovered,
-		Status:             metav1.ConditionTrue,
-		Reason:             "Covered",
-		Message:            "Masters serve all 16384 slots",
-		ObservedGeneration: cluster.Generation,
-	}
+// setCoveredCondition sets SlotsCovered and reports whether masters serve
+// every slot.
+func setCoveredCondition(cluster *redisv1.RedisCluster, served []string) bool {
 	if uncovered := slots.Count - slots.Len(served); uncovered > 0 {
-		covered.Status, covered.Reason = metav1.ConditionFalse, "Uncovered"
-		covered.Message = fmt.Sprintf("%d of %d slots have no master", uncovered, slots.Count)
+		setClusterCondition(cluster, redisv1.ConditionSlotsCovered, metav1.ConditionFalse, "Uncovered",
+			fmt.Sprintf("%d of %d slots have no master", uncovered, slots.Count))
+		return false
 	}
-	meta.SetStatusCondition(&cluster.Status.Conditions, covered)
+	setClusterCondition(cluster, redisv1.ConditionSlotsCovered, metav1.ConditionTrue, "Covered", "Masters serve all 16384 slots")
+	return true
+}
 
-	ready := metav1.Condition{
-		Type:               redisv1.ConditionReady,
-		Status:             metav1.ConditionFalse,
-		ObservedGeneration: cluster.Generation,
-	}
+// setClusterReadyCondition sets Ready: True, or False with the first reason
+// the cluster is not ready.
+func setClusterReadyCondition(cluster *redisv1.RedisCluster, covered, shardsReady bool) {
+	status, reason, message := metav1.ConditionFalse, "", ""
 	switch {
-	case covered.Status == metav1.ConditionFalse:
-		ready.Reason, ready.Message = "SlotsUncovered", "Some slots have no master, see the condition SlotsCovered"
+	case !covered:
+		reason, message = "SlotsUncovered", "Some slots have no master, see the condition SlotsCovered"
 	case cluster.Status.ClusterState != "ok":
-		ready.Reason, ready.Message = "ClusterFail", "Redis Cluster reports the state "+cluster.Status.ClusterState
+		reason, message = "ClusterFail", "Redis Cluster reports the state "+cluster.Status.ClusterState
 	case cluster.Status.SlotMigration != nil:
-		ready.Reason, ready.Message = "Resharding", "Slots move between shards, see the condition Migrating"
+		reason, message = "Resharding", "Slots move between shards, see the condition Migrating"
 	case !shardsReady:
-		ready.Reason, ready.Message = "ShardsNotReady", "A RedisInstance of a shard is not Ready"
+		reason, message = "ShardsNotReady", "A RedisInstance of a shard is not Ready"
 	default:
-		ready.Status, ready.Reason, ready.Message = metav1.ConditionTrue, reasonReady, "The cluster is ok and every shard is Ready"
+		status, reason, message = metav1.ConditionTrue, reasonReady, "The cluster is ok and every shard is Ready"
 	}
-	meta.SetStatusCondition(&cluster.Status.Conditions, ready)
+	setClusterCondition(cluster, redisv1.ConditionReady, status, reason, message)
 }
 
 // setMigrating sets the condition Migrating, see moveSlots.
 func setMigrating(cluster *redisv1.RedisCluster, status metav1.ConditionStatus, reason, message string) {
+	setClusterCondition(cluster, redisv1.ConditionMigrating, status, reason, message)
+}
+
+// setWaiting sets Migrating=True/Waiting with what the next slot waits for,
+// once the slots to move are counted.
+func setWaiting(cluster *redisv1.RedisCluster, wait string) {
+	if m := cluster.Status.SlotMigration; m != nil {
+		setMigrating(cluster, metav1.ConditionTrue, "Waiting", fmt.Sprintf("%d slots to move; waiting for %s", m.SlotsToMove, wait))
+	}
+}
+
+// setClusterCondition sets a condition of the RedisCluster, for its generation.
+func setClusterCondition(cluster *redisv1.RedisCluster, conditionType string, status metav1.ConditionStatus, reason, message string) {
 	meta.SetStatusCondition(&cluster.Status.Conditions, metav1.Condition{
-		Type: redisv1.ConditionMigrating, Status: status, Reason: reason, Message: message,
-		ObservedGeneration: cluster.Generation,
+		Type: conditionType, Status: status, Reason: reason, Message: message, ObservedGeneration: cluster.Generation,
 	})
 }

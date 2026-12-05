@@ -69,10 +69,7 @@ func (r *RedisClusterReconciler) moveSlots(ctx context.Context, cluster *redisv1
 			plan.wait = "every instance of every shard to be Ready, without a master moving"
 		}
 		if plan.wait != "" {
-			if cluster.Status.SlotMigration != nil {
-				setMigrating(cluster, metav1.ConditionTrue, "Waiting", fmt.Sprintf("%d slots to move; waiting for %s",
-					cluster.Status.SlotMigration.SlotsToMove, plan.wait))
-			}
+			setWaiting(cluster, plan.wait)
 			return t
 		}
 		if time.Now().After(deadline) {
@@ -84,12 +81,7 @@ func (r *RedisClusterReconciler) moveSlots(ctx context.Context, cluster *redisv1
 
 		done, err := r.moveSlot(ctx, cluster, move, deadline)
 		if err != nil {
-			if errors.Is(err, instancemanager.ErrBusyKey) {
-				setMigrating(cluster, metav1.ConditionFalse, "Blocked", fmt.Sprintf("Moving slot %d from %s to %s "+
-					"stopped: %s; delete the key on one of them", move.slot, move.from.pod, move.to.pod, err))
-			} else {
-				logf.FromContext(ctx).Error(err, "Failed to move slot", "slot", move.slot, "from", move.from.pod, "to", move.to.pod)
-			}
+			recordMoveError(ctx, cluster, move, err)
 			return t
 		}
 		if !done {
@@ -97,6 +89,18 @@ func (r *RedisClusterReconciler) moveSlots(ctx context.Context, cluster *redisv1
 		}
 		t = newTopology(r.refreshAfterMove(ctx, cluster, t.nodes, move), t.assigned)
 	}
+}
+
+// recordMoveError records why a move stopped: a key both masters have blocks
+// the resharding until a person deletes one, see Blocked; anything else is
+// logged, and the next reconcile tries again.
+func recordMoveError(ctx context.Context, cluster *redisv1.RedisCluster, move slotMove, err error) {
+	if errors.Is(err, instancemanager.ErrBusyKey) {
+		setMigrating(cluster, metav1.ConditionFalse, "Blocked", fmt.Sprintf("Moving slot %d from %s to %s "+
+			"stopped: %s; delete the key on one of them", move.slot, move.from.pod, move.to.pod, err))
+		return
+	}
+	logf.FromContext(ctx).Error(err, "Failed to move slot", "slot", move.slot, "from", move.from.pod, "to", move.to.pod)
 }
 
 // refreshAfterMove reads again the status of the source and the target of a
