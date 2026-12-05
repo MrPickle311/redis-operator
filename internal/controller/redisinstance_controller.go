@@ -114,7 +114,7 @@ func buildRedisPod(instance *redisv1.RedisInstance, ordinal int32, operatorImage
 			InitContainers: []corev1.Container{{
 				Name:            "bootstrap",
 				Image:           operatorImage,
-				Command:         []string{"/manager", imapi.CommandBootstrap, managerPath},
+				Command:         []string{"/manager", imapi.CommandBootstrap, imapi.ManagerPath},
 				VolumeMounts:    []corev1.VolumeMount{controllerMount},
 				SecurityContext: security,
 			}},
@@ -198,7 +198,7 @@ func instanceCommand(instance *redisv1.RedisInstance) []string {
 		// certificate before the primary starts to ask for one.
 		TLSClientAuth: string(instance.Spec.TLS.ClientAuth),
 	}
-	return append([]string{managerPath}, opts.Args()...)
+	return append([]string{imapi.ManagerPath}, opts.Args()...)
 }
 
 // imProbe checks the given path on the probe port of the Instance Manager.

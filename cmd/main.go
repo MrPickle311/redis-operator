@@ -71,7 +71,7 @@ func main() {
 		case imapi.CommandInstance:
 			// The Downward API sets both variables in the Pod spec.
 			opts := imapi.Options{PodName: os.Getenv(imapi.EnvPodName), Namespace: os.Getenv(imapi.EnvPodNamespace)}
-			flags := flag.NewFlagSet("instance run", flag.ExitOnError)
+			flags := flag.NewFlagSet(imapi.CommandInstance+" "+imapi.CommandRun, flag.ExitOnError)
 			opts.BindFlags(flags)
 			_ = flags.Parse(os.Args[3:])
 			c, err := client.New(ctrl.GetConfigOrDie(), client.Options{Scheme: scheme})

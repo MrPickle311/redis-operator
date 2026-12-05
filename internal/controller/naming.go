@@ -28,12 +28,10 @@ const (
 	appName     = "redis"
 )
 
-// The initContainer copies the Instance Manager binary into the controllerVolume
-// emptyDir; the redis container then runs it from managerPath.
-const (
-	controllerVolume = "controller"
-	managerPath      = imapi.ControllerDir + "/manager"
-)
+// controllerVolume is the emptyDir at imapi.ControllerDir: the initContainer
+// copies the Instance Manager binary into it, and the redis container runs it
+// from imapi.ManagerPath.
+const controllerVolume = "controller"
 
 // The volume of the instance, mounted at imapi.DataDir, and the
 // volumes with the Secrets the Instance Manager reads.

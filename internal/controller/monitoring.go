@@ -51,7 +51,7 @@ func exporterContainer(instance *redisv1.RedisInstance, controllerMount corev1.V
 				Key:                  imapi.OperatorPasswordKey,
 			}}},
 			// redis_script_values: a sample of the keys by type and memory.
-			{Name: "REDIS_EXPORTER_SCRIPT", Value: imapi.ControllerDir + "/" + imapi.KeysScript},
+			{Name: "REDIS_EXPORTER_SCRIPT", Value: imapi.KeysScriptPath},
 		},
 		Resources: corev1.ResourceRequirements{
 			Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("10m"), corev1.ResourceMemory: resource.MustParse("32Mi")},

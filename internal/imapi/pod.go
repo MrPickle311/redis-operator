@@ -9,11 +9,13 @@ import (
 )
 
 // The Pod runs the operator binary as the Instance Manager: the initContainer
-// with CommandBootstrap and a path, which copies it to ControllerDir, and the
-// redis container with Options.Args.
+// with CommandBootstrap and ManagerPath, which copies it there, and the redis
+// container from ManagerPath with Options.Args: CommandInstance, CommandRun
+// and the flags.
 const (
 	CommandBootstrap = "bootstrap"
 	CommandInstance  = "instance"
+	CommandRun       = "run"
 )
 
 // The Downward API sets these in the redis container, for Options.PodName
@@ -60,7 +62,7 @@ type Options struct {
 // Args returns the command line of "instance run" with o, which BindFlags
 // reads back. PodName and Namespace come from the environment instead.
 func (o Options) Args() []string {
-	args := []string{CommandInstance, "run",
+	args := []string{CommandInstance, CommandRun,
 		"--" + flagInstance + "=" + o.Instance,
 		"--" + flagDatabases + "=" + strconv.Itoa(o.Databases),
 		"--" + flagIOThreads + "=" + strconv.Itoa(o.IOThreads),
@@ -122,9 +124,16 @@ const ControllerDir = "/controller"
 // certificate for "localhost", and nothing outside the Pod can reach it.
 const RedisSocketPath = ControllerDir + "/redis.sock"
 
-// KeysScript is the Lua script, next to the manager, with which the
-// redis_exporter sidecar samples the keys by type and memory.
-const KeysScript = "keys.lua"
+// ManagerPath is where the initContainer copies the Instance Manager binary.
+const ManagerPath = ControllerDir + "/manager"
+
+// KeysScript is the Lua script with which the redis_exporter sidecar samples
+// the keys by type and memory. CommandBootstrap writes it next to the
+// binary, so it is at KeysScriptPath.
+const (
+	KeysScript     = "keys.lua"
+	KeysScriptPath = ControllerDir + "/" + KeysScript
+)
 
 // DataDir is where the operator mounts the volume of the instance.
 const DataDir = "/data"
