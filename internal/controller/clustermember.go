@@ -59,7 +59,7 @@ func (r *RedisInstanceReconciler) observeShardPrimary(ctx context.Context, insta
 	var masters, masterIDs []string
 	var seen [][]string
 	for _, pod := range pods.Items {
-		if pod.Status.PodIP == "" || !pod.DeletionTimestamp.IsZero() {
+		if !isPodRunning(&pod) {
 			continue
 		}
 		status, err := r.InstanceManager.Status(ctx, instancemanager.PodFQDN(pod.Name, pod.Labels[labelInstance], pod.Namespace))

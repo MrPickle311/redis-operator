@@ -261,7 +261,7 @@ func shardNodeList(cluster *redisv1.RedisCluster, total int32) []clusterNode {
 func (r *RedisClusterReconciler) nodeStatus(ctx context.Context, cluster *redisv1.RedisCluster, node clusterNode) *instancemanager.ClusterStatus {
 	var pod corev1.Pod
 	err := r.Get(ctx, types.NamespacedName{Name: node.pod, Namespace: cluster.Namespace}, &pod)
-	if err != nil || pod.Status.Phase != corev1.PodRunning || pod.Status.PodIP == "" || !pod.DeletionTimestamp.IsZero() {
+	if err != nil || !isPodRunning(&pod) {
 		return nil
 	}
 	status, err := r.InstanceManager.Status(ctx, node.host)

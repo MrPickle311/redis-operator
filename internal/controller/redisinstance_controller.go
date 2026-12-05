@@ -651,7 +651,7 @@ func (r *RedisInstanceReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		}
 		// Running, not Ready: a replica becomes Ready only after its first
 		// sync, which never happens while it replicates from a wrong primary.
-		if replicaPod.Status.Phase != corev1.PodRunning || !replicaPod.DeletionTimestamp.IsZero() {
+		if !isPodRunning(&replicaPod) {
 			continue
 		}
 
@@ -725,6 +725,12 @@ func readyFor(pod *corev1.Pod) time.Duration {
 		}
 	}
 	return 0
+}
+
+// isPodRunning reports whether the Pod runs, with an address, and is not
+// being deleted: its Instance Manager may answer.
+func isPodRunning(pod *corev1.Pod) bool {
+	return pod.Status.Phase == corev1.PodRunning && pod.Status.PodIP != "" && pod.DeletionTimestamp.IsZero()
 }
 
 func isPodReady(pod *corev1.Pod) bool {

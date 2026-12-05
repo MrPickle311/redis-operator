@@ -30,8 +30,7 @@ func (r *RedisInstanceReconciler) reconcileConfig(ctx context.Context, instance 
 	for ordinal := range instance.Spec.Instances {
 		var pod corev1.Pod
 		name := instancePodName(instance, ordinal)
-		if err := r.Get(ctx, types.NamespacedName{Name: name, Namespace: instance.Namespace}, &pod); err != nil ||
-			pod.Status.Phase != corev1.PodRunning || !pod.DeletionTimestamp.IsZero() {
+		if err := r.Get(ctx, types.NamespacedName{Name: name, Namespace: instance.Namespace}, &pod); err != nil || !isPodRunning(&pod) {
 			continue
 		}
 		resp, err := r.InstanceManager.Config(ctx, podFQDN(instance, ordinal), req)

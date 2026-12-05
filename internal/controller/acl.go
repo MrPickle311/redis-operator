@@ -309,8 +309,7 @@ func (r *RedisInstanceReconciler) reconcileACLApplied(ctx context.Context, insta
 	applied, rejected := true, map[string]string{}
 	for ordinal := range instance.Spec.Instances {
 		var pod corev1.Pod
-		if err := r.Get(ctx, types.NamespacedName{Name: instancePodName(instance, ordinal), Namespace: instance.Namespace}, &pod); err != nil ||
-			pod.Status.Phase != corev1.PodRunning || !pod.DeletionTimestamp.IsZero() {
+		if err := r.Get(ctx, types.NamespacedName{Name: instancePodName(instance, ordinal), Namespace: instance.Namespace}, &pod); err != nil || !isPodRunning(&pod) {
 			continue
 		}
 		callCtx, cancel := context.WithTimeout(ctx, failoverCallTimeout)
