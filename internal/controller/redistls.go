@@ -392,20 +392,12 @@ func (r *RedisInstanceReconciler) setTLSNotReady(instance *redisv1.RedisInstance
 // Secrets are not owned, so without it a renewal by cert-manager would go
 // unnoticed until the next reconcile.
 func (r *RedisInstanceReconciler) instancesUsingSecret(ctx context.Context, obj client.Object) []reconcile.Request {
-	var instances redisv1.RedisInstanceList
-	if err := r.List(ctx, &instances, client.InNamespace(obj.GetNamespace())); err != nil {
-		logf.FromContext(ctx).Error(err, "Failed to list RedisInstances for a Secret event", "secret", obj.GetName())
-		return nil
-	}
-	var requests []reconcile.Request
-	for _, instance := range instances.Items {
-		spec := instance.Spec.TLS
-		if (spec.ServerSecretRef != nil && spec.ServerSecretRef.Name == obj.GetName()) ||
-			(spec.ClientCASecretRef != nil && spec.ClientCASecretRef.Name == obj.GetName()) ||
-			(instance.Spec.ACL.ExternalSecretRef != nil && instance.Spec.ACL.ExternalSecretRef.Name == obj.GetName()) {
-			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&instance)})
-		}
-	}
+	requests := r.instancesWhere(ctx, obj, "Secret", func(instance *redisv1.RedisInstance) bool {
+		tls, acl := instance.Spec.TLS, instance.Spec.ACL
+		return (tls.ServerSecretRef != nil && tls.ServerSecretRef.Name == obj.GetName()) ||
+			(tls.ClientCASecretRef != nil && tls.ClientCASecretRef.Name == obj.GetName()) ||
+			(acl.ExternalSecretRef != nil && acl.ExternalSecretRef.Name == obj.GetName())
+	})
 	// The password of a RedisUser, which changes the hash in <instance>-acl.
 	var users redisv1.RedisUserList
 	if err := r.List(ctx, &users, client.InNamespace(obj.GetNamespace())); err != nil {

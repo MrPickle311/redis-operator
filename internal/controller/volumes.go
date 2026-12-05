@@ -305,25 +305,15 @@ func recreateRejection(instance *redisv1.RedisInstance, target string) (int32, s
 // without it the operator would not notice one being created, deleted or
 // replaced.
 func (r *RedisInstanceReconciler) instancesUsingPVC(ctx context.Context, obj client.Object) []reconcile.Request {
-	var instances redisv1.RedisInstanceList
-	if err := r.List(ctx, &instances, client.InNamespace(obj.GetNamespace())); err != nil {
-		logf.FromContext(ctx).Error(err, "Failed to list RedisInstances for a PVC event", "pvc", obj.GetName())
-		return nil
-	}
-
-	var requests []reconcile.Request
-	for _, instance := range instances.Items {
+	return r.instancesWhere(ctx, obj, "PersistentVolumeClaim", func(instance *redisv1.RedisInstance) bool {
 		chosen := slices.ContainsFunc(instance.Spec.Storage.ExistingClaims, func(c redisv1.ExistingClaim) bool {
 			return c.ClaimName == obj.GetName()
 		})
 		bound := slices.ContainsFunc(instance.Status.Volumes, func(v redisv1.VolumeStatus) bool {
 			return v.ClaimName == obj.GetName()
 		})
-		if chosen || bound {
-			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&instance)})
-		}
-	}
-	return requests
+		return chosen || bound
+	})
 }
 
 // --- Helpers ---

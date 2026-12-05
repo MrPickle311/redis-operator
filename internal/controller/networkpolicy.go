@@ -15,7 +15,6 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
-	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	redisv1 "github.com/MrPickle311/redis-operator/api/v1"
@@ -105,18 +104,9 @@ func (r *RedisInstanceReconciler) setNetworkPolicyCondition(instance *redisv1.Re
 // instancesWithNetworkPolicy maps a NetworkPolicy to the instances of its
 // namespace that have one of the operator, since it may select their Pods.
 func (r *RedisInstanceReconciler) instancesWithNetworkPolicy(ctx context.Context, obj client.Object) []reconcile.Request {
-	var instances redisv1.RedisInstanceList
-	if err := r.List(ctx, &instances, client.InNamespace(obj.GetNamespace())); err != nil {
-		logf.FromContext(ctx).Error(err, "Failed to list RedisInstances for a NetworkPolicy event", "networkPolicy", obj.GetName())
-		return nil
-	}
-	var requests []reconcile.Request
-	for _, instance := range instances.Items {
-		if len(instance.Spec.NetworkPolicy.AllowFrom) > 0 {
-			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&instance)})
-		}
-	}
-	return requests
+	return r.instancesWhere(ctx, obj, "NetworkPolicy", func(instance *redisv1.RedisInstance) bool {
+		return len(instance.Spec.NetworkPolicy.AllowFrom) > 0
+	})
 }
 
 // networkPolicySpec lets in the clients of allowFrom and the other instances

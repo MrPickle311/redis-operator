@@ -302,18 +302,12 @@ func (r *RedisUserReconciler) usersOfInstance(ctx context.Context, obj client.Ob
 	if !ok {
 		return nil
 	}
-	var list redisv1.RedisUserList
-	if err := r.List(ctx, &list, client.InNamespace(instance.Namespace)); err != nil {
+	var users redisv1.RedisUserList
+	if err := r.List(ctx, &users, client.InNamespace(instance.Namespace)); err != nil {
 		logf.FromContext(ctx).Error(err, "Failed to list RedisUsers for a RedisInstance event", "instance", instance.Name)
 		return nil
 	}
-	var requests []reconcile.Request
-	for _, user := range list.Items {
-		if targets(&user, instance) {
-			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&user)})
-		}
-	}
-	return requests
+	return requestsFor(users.Items, func(user *redisv1.RedisUser) bool { return targets(user, instance) })
 }
 
 // SetupWithManager sets up the controller with the Manager.

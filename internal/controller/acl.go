@@ -356,18 +356,7 @@ func (r *RedisInstanceReconciler) instancesOfUser(ctx context.Context, obj clien
 	if !ok {
 		return nil
 	}
-	var instances redisv1.RedisInstanceList
-	if err := r.List(ctx, &instances, client.InNamespace(user.Namespace)); err != nil {
-		logf.FromContext(ctx).Error(err, "Failed to list RedisInstances for a RedisUser event", "user", user.Name)
-		return nil
-	}
-	var requests []reconcile.Request
-	for _, instance := range instances.Items {
-		if targets(user, &instance) {
-			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&instance)})
-		}
-	}
-	return requests
+	return r.instancesWhere(ctx, user, "RedisUser", func(instance *redisv1.RedisInstance) bool { return targets(user, instance) })
 }
 
 // usesPasswordSecret reports whether the password of the user is in the Secret.

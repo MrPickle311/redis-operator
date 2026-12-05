@@ -37,6 +37,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	redisv1 "github.com/MrPickle311/redis-operator/api/v1"
 	"github.com/MrPickle311/redis-operator/internal/imclient"
@@ -346,16 +347,17 @@ func buildHeadlessService(instance *redisv1.RedisInstance) *corev1.Service {
 	}
 }
 
-func (r *RedisInstanceReconciler) ensureService(ctx context.Context, instance *redisv1.RedisInstance, desired *corev1.Service) error {
-	if err := ctrl.SetControllerReference(instance, desired, r.Scheme); err != nil {
+// ensureService creates desired, owned by owner, unless it exists: an
+// existing Service stays as it is.
+func ensureService(ctx context.Context, c client.Client, scheme *runtime.Scheme, owner client.Object, desired *corev1.Service) error {
+	if err := ctrl.SetControllerReference(owner, desired, scheme); err != nil {
 		return err
 	}
-
 	var existing corev1.Service
-	err := r.Get(ctx, client.ObjectKeyFromObject(desired), &existing)
+	err := c.Get(ctx, client.ObjectKeyFromObject(desired), &existing)
 	if apierrors.IsNotFound(err) {
-		logf.FromContext(ctx).Info("creating Service", "name", desired.Name)
-		return ignoreAlreadyExists(r.Create(ctx, desired))
+		logf.FromContext(ctx).Info("Creating Service", "name", desired.Name)
+		return ignoreAlreadyExists(c.Create(ctx, desired))
 	}
 	return err
 }
@@ -492,7 +494,7 @@ func (r *RedisInstanceReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		)
 	}
 	for _, svc := range services {
-		if err := r.ensureService(ctx, &instance, svc); err != nil {
+		if err := ensureService(ctx, r.Client, r.Scheme, &instance, svc); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -747,6 +749,34 @@ func ignoreAlreadyExists(err error) error {
 		return nil
 	}
 	return err
+}
+
+// instancesWhere returns a request for every RedisInstance in the namespace
+// of event that keep selects. A failed list is logged, with the kind and the
+// name of event, and gives none.
+func (r *RedisInstanceReconciler) instancesWhere(ctx context.Context, event client.Object, kind string,
+	keep func(*redisv1.RedisInstance) bool) []reconcile.Request {
+	var instances redisv1.RedisInstanceList
+	if err := r.List(ctx, &instances, client.InNamespace(event.GetNamespace())); err != nil {
+		logf.FromContext(ctx).Error(err, "Failed to list RedisInstances for an event", "kind", kind, "name", event.GetName())
+		return nil
+	}
+	return requestsFor(instances.Items, keep)
+}
+
+// requestsFor returns a reconcile request for every object of items that
+// keep selects.
+func requestsFor[T any, P interface {
+	*T
+	client.Object
+}](items []T, keep func(P) bool) []reconcile.Request {
+	var requests []reconcile.Request
+	for i := range items {
+		if item := P(&items[i]); keep(item) {
+			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(item)})
+		}
+	}
+	return requests
 }
 
 // SetupWithManager sets up the controller with the Manager.

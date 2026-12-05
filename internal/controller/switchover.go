@@ -42,10 +42,7 @@ func (r *RedisInstanceReconciler) reconcileSwitchover(ctx context.Context, insta
 			if err := r.Status().Update(ctx, instance); err != nil {
 				return ctrl.Result{}, err
 			}
-			endOperation(instance, "switchover", "rejected", "", "",
-				"from", instance.Status.CurrentPrimary, "to", target, "reason", reason)(ctx)
-			r.Recorder.Eventf(instance, nil, corev1.EventTypeWarning, "SwitchoverRejected", "Switchover",
-				"Cannot switch over to %s: %s", target, reason)
+			r.rejectSwitchover(ctx, instance, target, reason)
 			return ctrl.Result{}, nil
 		}
 		// startSwitchover writes the handled request with the new epoch.
@@ -126,6 +123,15 @@ func (r *RedisInstanceReconciler) startSwitchover(ctx context.Context, instance 
 	logf.FromContext(ctx).Info("Started switchover", "from", instance.Status.CurrentPrimary, "to", target,
 		"epoch", instance.Status.PrimaryEpoch)
 	return nil
+}
+
+// rejectSwitchover records a switchover to target that will not happen, and
+// why, in a Warning Event.
+func (r *RedisInstanceReconciler) rejectSwitchover(ctx context.Context, instance *redisv1.RedisInstance, target, reason string) {
+	endOperation(instance, "switchover", "rejected", "", "",
+		"from", instance.Status.CurrentPrimary, "to", target, "reason", reason)(ctx)
+	r.Recorder.Eventf(instance, nil, corev1.EventTypeWarning, "SwitchoverRejected", "Switchover",
+		"Cannot switch over to %s: %s", target, reason)
 }
 
 // finishSwitchover makes the target the primary. The replication loop of the

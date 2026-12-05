@@ -248,21 +248,14 @@ func (r *RedisClusterReconciler) ensureShard(ctx context.Context, cluster *redis
 // ensureSeedService creates the Service <name> over every node: the one
 // address clients of the cluster start from.
 func (r *RedisClusterReconciler) ensureSeedService(ctx context.Context, cluster *redisv1.RedisCluster) error {
-	service := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: cluster.Name, Namespace: cluster.Namespace}}
-	err := r.Get(ctx, client.ObjectKeyFromObject(service), service)
-	if !apierrors.IsNotFound(err) {
-		return err
-	}
-	service.Spec = corev1.ServiceSpec{
-		Type:     corev1.ServiceTypeClusterIP,
-		Selector: clusterSelector(cluster.Name),
-		Ports:    []corev1.ServicePort{{Port: redisPort, TargetPort: intstr.FromInt32(redisPort), Name: appName}},
-	}
-	if err := ctrl.SetControllerReference(cluster, service, r.Scheme); err != nil {
-		return err
-	}
-	logf.FromContext(ctx).Info("Creating Service", "name", service.Name)
-	return ignoreAlreadyExists(r.Create(ctx, service))
+	return ensureService(ctx, r.Client, r.Scheme, cluster, &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Name: cluster.Name, Namespace: cluster.Namespace},
+		Spec: corev1.ServiceSpec{
+			Type:     corev1.ServiceTypeClusterIP,
+			Selector: clusterSelector(cluster.Name),
+			Ports:    []corev1.ServicePort{{Port: redisPort, TargetPort: intstr.FromInt32(redisPort), Name: appName}},
+		},
+	})
 }
 
 // clusterNodes returns every node of the first total shards, ordered by shard

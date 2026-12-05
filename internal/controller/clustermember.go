@@ -164,10 +164,7 @@ func (r *RedisInstanceReconciler) reconcileShardSwitchover(ctx context.Context, 
 	}
 	if reason := r.switchoverRejection(ctx, instance, target); reason != "" {
 		markHandled(instance, redisv1.AnnotationPromote)
-		endOperation(instance, "switchover", "rejected", "", "",
-			"from", instance.Status.CurrentPrimary, "to", target, "reason", reason)(ctx)
-		r.Recorder.Eventf(instance, nil, corev1.EventTypeWarning, "SwitchoverRejected", "Switchover",
-			"Cannot switch over to %s: %s", target, reason)
+		r.rejectSwitchover(ctx, instance, target, reason)
 		return nil
 	}
 	// Handled only once started: it may wait for another shard.
