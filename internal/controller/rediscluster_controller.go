@@ -67,42 +67,19 @@ type RedisClusterReconciler struct {
 // until every shard serves its share, and deletes the shards a decrease
 // removes once empty. Failovers are Redis Cluster's own.
 func (r *RedisClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	logger := logf.FromContext(ctx)
-
 	var cluster redisv1.RedisCluster
 	if err := r.Get(ctx, req.NamespacedName, &cluster); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	oldStatus := cluster.Status.DeepCopy()
 
-	// Before the shards: their certificates come from it.
-	if cluster.Spec.TLS.TLSEnabled() {
-		if err := r.ensureCA(ctx, &cluster); err != nil {
-			return ctrl.Result{}, err
-		}
-	}
-	// Before the shards too: they share it, see ensureInternalAuthSecret.
-	if err := ensureInternalAuth(ctx, r.Client, r.Scheme, &cluster, clusterInternalAuthSecretName(cluster.Name)); err != nil {
+	shardsReady, err := r.ensureShards(ctx, &cluster)
+	if err != nil {
 		return ctrl.Result{}, err
 	}
-	shardsReady := true
-	for shard := range cluster.Spec.Shards {
-		child, err := r.ensureShard(ctx, &cluster, shard)
-		if err != nil {
-			return ctrl.Result{}, err
-		}
-		shardsReady = shardsReady && meta.IsStatusConditionTrue(child.Status.Conditions, redisv1.ConditionReady)
-	}
-	// The shards a decrease of spec.shards removes stay until they are empty.
-	total := cluster.Spec.Shards
-	for ; ; total++ {
-		var child redisv1.RedisInstance
-		err := r.Get(ctx, types.NamespacedName{Name: shardName(&cluster, total), Namespace: cluster.Namespace}, &child)
-		if apierrors.IsNotFound(err) || (err == nil && !metav1.IsControlledBy(&child, &cluster)) {
-			break
-		} else if err != nil {
-			return ctrl.Result{}, err
-		}
+	total, err := r.countShards(ctx, &cluster)
+	if err != nil {
+		return ctrl.Result{}, err
 	}
 	if err := r.ensureSeedService(ctx, &cluster); err != nil {
 		return ctrl.Result{}, err
@@ -110,15 +87,7 @@ func (r *RedisClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request
 
 	topo := newTopology(r.clusterNodes(ctx, &cluster, total), assignedShards(&cluster))
 	actions := planCluster(topo, cluster.Spec.Shards, cluster.Spec.InstancesPerShard)
-	for _, action := range actions {
-		changed, err := r.InstanceManager.Cluster(ctx, action.host, action.command, action.req)
-		if err != nil {
-			logger.Error(err, "Failed to run cluster command", "command", action.command, "node", action.host)
-		} else if changed {
-			logger.Info("Ran cluster command", "command", action.command, "node", action.host)
-		}
-	}
-
+	r.runClusterActions(ctx, actions)
 	// Once built: the slots move to masters with their replicas.
 	if len(actions) == 0 {
 		topo = r.moveSlots(ctx, &cluster, topo, total)
@@ -128,29 +97,94 @@ func (r *RedisClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	}
 
 	setClusterStatus(&cluster, topo, total, shardsReady)
-	// An Event per change of Migrating marks when a resharding starts, waits and ends.
-	before := meta.FindStatusCondition(oldStatus.Conditions, redisv1.ConditionMigrating)
-	if now := meta.FindStatusCondition(cluster.Status.Conditions, redisv1.ConditionMigrating); now != nil &&
-		(before != nil && before.Reason != now.Reason || before == nil && now.Reason != "Balanced") {
-		eventType := corev1.EventTypeNormal
-		if now.Reason == "Blocked" {
-			eventType = corev1.EventTypeWarning
-		}
-		r.Recorder.Eventf(&cluster, nil, eventType, "Resharding"+now.Reason, "Reshard", "%s", now.Message)
-	}
+	r.recordMigratingEvent(&cluster, oldStatus)
 	if !equality.Semantic.DeepEqual(oldStatus, &cluster.Status) {
 		if err := r.Status().Update(ctx, &cluster); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
-	if cluster.Status.SlotMigration != nil {
-		return ctrl.Result{RequeueAfter: reshardRequeue}, nil
+	return clusterRequeue(&cluster, len(actions) > 0), nil
+}
+
+// ensureShards makes the CA, the internal Secret and the RedisInstance of
+// every shard follow the cluster, and reports whether every shard is Ready.
+func (r *RedisClusterReconciler) ensureShards(ctx context.Context, cluster *redisv1.RedisCluster) (bool, error) {
+	// Before the shards: their certificates come from it.
+	if cluster.Spec.TLS.TLSEnabled() {
+		if err := r.ensureCA(ctx, cluster); err != nil {
+			return false, err
+		}
 	}
-	if len(actions) > 0 || !meta.IsStatusConditionTrue(cluster.Status.Conditions, redisv1.ConditionReady) {
-		return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
+	// Before the shards too: they share it, see ensureInternalAuthSecret.
+	if err := ensureInternalAuth(ctx, r.Client, r.Scheme, cluster, clusterInternalAuthSecretName(cluster.Name)); err != nil {
+		return false, err
 	}
-	// Redis Cluster fails over on its own, without an event of Kubernetes.
-	return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
+	shardsReady := true
+	for shard := range cluster.Spec.Shards {
+		child, err := r.ensureShard(ctx, cluster, shard)
+		if err != nil {
+			return false, err
+		}
+		shardsReady = shardsReady && meta.IsStatusConditionTrue(child.Status.Conditions, redisv1.ConditionReady)
+	}
+	return shardsReady, nil
+}
+
+// countShards returns how many shards exist: spec.shards, and the shards a
+// decrease of spec.shards removes, which stay until they are empty.
+func (r *RedisClusterReconciler) countShards(ctx context.Context, cluster *redisv1.RedisCluster) (int32, error) {
+	total := cluster.Spec.Shards
+	for ; ; total++ {
+		var child redisv1.RedisInstance
+		err := r.Get(ctx, types.NamespacedName{Name: shardName(cluster, total), Namespace: cluster.Namespace}, &child)
+		if apierrors.IsNotFound(err) || (err == nil && !metav1.IsControlledBy(&child, cluster)) {
+			return total, nil
+		} else if err != nil {
+			return 0, err
+		}
+	}
+}
+
+// runClusterActions runs the commands of planCluster. A command that fails is
+// logged; the next reconcile plans again from the nodes.
+func (r *RedisClusterReconciler) runClusterActions(ctx context.Context, actions []clusterAction) {
+	logger := logf.FromContext(ctx)
+	for _, action := range actions {
+		changed, err := r.InstanceManager.Cluster(ctx, action.host, action.command, action.req)
+		if err != nil {
+			logger.Error(err, "Failed to run cluster command", "command", action.command, "node", action.host)
+		} else if changed {
+			logger.Info("Ran cluster command", "command", action.command, "node", action.host)
+		}
+	}
+}
+
+// recordMigratingEvent records an Event per change of Migrating, which marks
+// when a resharding starts, waits and ends.
+func (r *RedisClusterReconciler) recordMigratingEvent(cluster *redisv1.RedisCluster, oldStatus *redisv1.RedisClusterStatus) {
+	before := meta.FindStatusCondition(oldStatus.Conditions, redisv1.ConditionMigrating)
+	now := meta.FindStatusCondition(cluster.Status.Conditions, redisv1.ConditionMigrating)
+	if now == nil || (before == nil && now.Reason == "Balanced") || (before != nil && before.Reason == now.Reason) {
+		return
+	}
+	eventType := corev1.EventTypeNormal
+	if now.Reason == "Blocked" {
+		eventType = corev1.EventTypeWarning
+	}
+	r.Recorder.Eventf(cluster, nil, eventType, "Resharding"+now.Reason, "Reshard", "%s", now.Message)
+}
+
+// clusterRequeue returns when to reconcile again: soon while slots move,
+// while the cluster is built or not Ready, else to notice a failover, which
+// Redis Cluster does on its own, without an event of Kubernetes.
+func clusterRequeue(cluster *redisv1.RedisCluster, building bool) ctrl.Result {
+	switch {
+	case cluster.Status.SlotMigration != nil:
+		return ctrl.Result{RequeueAfter: reshardRequeue}
+	case building || !meta.IsStatusConditionTrue(cluster.Status.Conditions, redisv1.ConditionReady):
+		return ctrl.Result{RequeueAfter: 5 * time.Second}
+	}
+	return ctrl.Result{RequeueAfter: 30 * time.Second}
 }
 
 // shardName returns the RedisInstance of the shard.
