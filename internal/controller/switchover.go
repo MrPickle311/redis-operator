@@ -33,20 +33,7 @@ func (r *RedisInstanceReconciler) reconcileSwitchover(ctx context.Context, insta
 		return ctrl.Result{}, nil // status.targetPrimary belongs to the failover
 	}
 	if instance.Status.TargetPrimary == "" {
-		target, requested := pendingRequest(instance, redisv1.AnnotationPromote)
-		if !requested {
-			return ctrl.Result{}, nil
-		}
-		markHandled(instance, redisv1.AnnotationPromote)
-		if reason := r.switchoverRejection(ctx, instance, target); reason != "" {
-			if err := r.Status().Update(ctx, instance); err != nil {
-				return ctrl.Result{}, err
-			}
-			r.rejectSwitchover(ctx, instance, target, reason)
-			return ctrl.Result{}, nil
-		}
-		// startSwitchover writes the handled request with the new epoch.
-		if err := r.startSwitchover(ctx, instance, target, "asked for with "+redisv1.AnnotationPromote); err != nil {
+		if started, err := r.startRequestedSwitchover(ctx, instance); err != nil || !started {
 			return ctrl.Result{}, err
 		}
 	}
@@ -87,6 +74,25 @@ func (r *RedisInstanceReconciler) reconcileSwitchover(ctx context.Context, insta
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{}, r.finishSwitchover(ctx, instance)
+}
+
+// startRequestedSwitchover starts the switchover AnnotationPromote asks for,
+// or rejects it. It reports whether one started.
+func (r *RedisInstanceReconciler) startRequestedSwitchover(ctx context.Context, instance *redisv1.RedisInstance) (bool, error) {
+	target, requested := pendingRequest(instance, redisv1.AnnotationPromote)
+	if !requested {
+		return false, nil
+	}
+	markHandled(instance, redisv1.AnnotationPromote)
+	if reason := r.switchoverRejection(ctx, instance, target); reason != "" {
+		if err := r.Status().Update(ctx, instance); err != nil {
+			return false, err
+		}
+		r.rejectSwitchover(ctx, instance, target, reason)
+		return false, nil
+	}
+	// startSwitchover writes the handled request with the new epoch.
+	return true, r.startSwitchover(ctx, instance, target, "asked for with "+redisv1.AnnotationPromote)
 }
 
 // switchoverRejection explains why the primary cannot move to target, or

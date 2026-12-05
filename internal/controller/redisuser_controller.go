@@ -151,14 +151,8 @@ func (r *RedisUserReconciler) readyCondition(ctx context.Context, user *redisv1.
 	if len(instances) == 0 {
 		return condition(metav1.ConditionFalse, "Pending", "Waiting for the shards of "+target), nil
 	}
-	for _, instance := range instances {
-		conflict, err := UsernameConflict(ctx, r.Client, user, &instance)
-		if err != nil {
-			return metav1.Condition{}, err
-		}
-		if conflict != "" {
-			return condition(metav1.ConditionFalse, "Conflict", conflict+"; neither is applied"), nil
-		}
+	if conflict, err := firstConflict(ctx, r.Client, user, instances); err != nil || conflict != "" {
+		return condition(metav1.ConditionFalse, "Conflict", conflict+"; neither is applied"), err
 	}
 	passwords, err := userPasswords(ctx, r.Client, user)
 	if err != nil {
@@ -168,20 +162,41 @@ func (r *RedisUserReconciler) readyCondition(ctx context.Context, user *redisv1.
 		return condition(metav1.ConditionFalse, "PasswordMissing", "The Secret with the password does not exist yet, or has no such key"), nil
 	}
 	line := aclLine(username, passwords, user.Spec.ACL.Rules)
-	for _, instance := range instances {
-		if reason, rejected := aclRejection(&instance, username); rejected {
-			return condition(metav1.ConditionFalse, reasonRejected,
-				"Redis refused the rules, so it keeps the previous ones of the user, if any: "+reason), nil
-		}
-		applied, err := r.appliedWithLine(ctx, &instance, line)
-		if err != nil {
-			return metav1.Condition{}, err
-		}
-		if !applied {
-			return condition(metav1.ConditionFalse, "Pending", "Waiting for the instances of "+instance.Name+" to apply the user"), nil
-		}
+	if reason, message, err := r.notApplied(ctx, instances, username, line); err != nil || reason != "" {
+		return condition(metav1.ConditionFalse, reason, message), err
 	}
 	return condition(metav1.ConditionTrue, reasonApplied, "Every running instance of "+target+" has the user"), nil
+}
+
+// firstConflict returns the first username conflict of user on one of the
+// instances, see UsernameConflict, or "".
+func firstConflict(ctx context.Context, c client.Reader, user *redisv1.RedisUser, instances []redisv1.RedisInstance) (string, error) {
+	for i := range instances {
+		if conflict, err := UsernameConflict(ctx, c, user, &instances[i]); err != nil || conflict != "" {
+			return conflict, err
+		}
+	}
+	return "", nil
+}
+
+// notApplied returns the reason and message of the first instance that does
+// not have the user as line, or "" when every one has.
+func (r *RedisUserReconciler) notApplied(ctx context.Context, instances []redisv1.RedisInstance,
+	username, line string) (reason, message string, err error) {
+	for i := range instances {
+		instance := &instances[i]
+		if why, rejected := aclRejection(instance, username); rejected {
+			return reasonRejected, "Redis refused the rules, so it keeps the previous ones of the user, if any: " + why, nil
+		}
+		applied, err := r.appliedWithLine(ctx, instance, line)
+		if err != nil {
+			return "", "", err
+		}
+		if !applied {
+			return "Pending", "Waiting for the instances of " + instance.Name + " to apply the user", nil
+		}
+	}
+	return "", "", nil
 }
 
 // UsernameConflict says which other source of users of the instance has the

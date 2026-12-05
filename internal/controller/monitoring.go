@@ -148,55 +148,67 @@ func (c StatusCollector) Collect(ch chan<- prometheus.Metric) {
 
 	var instances redisv1.RedisInstanceList
 	if err := c.Reader.List(ctx, &instances); err == nil {
-		for _, i := range instances.Items {
-			ns, name := i.Namespace, i.Name
-			for ordinal := range i.Spec.Instances {
-				pod := fmt.Sprintf("%s-%d", name, ordinal)
-				role := 0.0
-				switch pod {
-				case i.Status.TargetPrimary:
-					role = 2
-				case i.Status.CurrentPrimary:
-					role = 1
-				}
-				gauge(podRoleDesc, role, ns, name, pod)
-			}
-			gauge(epochDesc, float64(i.Status.PrimaryEpoch), ns, name)
-			gauge(instancesDesc, float64(i.Spec.Instances), ns, name)
-			gauge(readyInstancesDesc, float64(i.Status.ReadyInstances), ns, name)
-			for _, v := range i.Status.Volumes {
-				gauge(volumeDesc, 1, ns, name, strconv.Itoa(int(v.Ordinal)), string(v.State))
-			}
-			for _, cond := range i.Status.Conditions {
-				gauge(conditionDesc, boolValue(cond.Status == "True"), ns, "RedisInstance", name, cond.Type, cond.Reason)
-			}
+		for i := range instances.Items {
+			collectInstance(gauge, &instances.Items[i])
 		}
 	}
-
 	var clusters redisv1.RedisClusterList
 	if err := c.Reader.List(ctx, &clusters); err == nil {
-		for _, cl := range clusters.Items {
-			ns, name := cl.Namespace, cl.Name
-			for _, s := range cl.Status.Shards {
-				shard := strings.TrimPrefix(s.Name, name+"-")
-				gauge(shardSlotsDesc, float64(slots.Len(strings.Split(s.Slots, ","))), ns, name, shard)
-				if s.Primary != "" {
-					gauge(shardPrimaryDesc, 1, ns, name, shard, s.Primary)
-				}
-			}
-			toMove := 0
-			if cl.Status.SlotMigration != nil {
-				toMove = int(cl.Status.SlotMigration.SlotsToMove)
-			}
-			gauge(slotsToMoveDesc, float64(toMove), ns, name)
-			for block, shard := range slotBlockShards(cl.Status.Shards, name) {
-				first := block * slotBlockSize
-				gauge(slotBlockDesc, float64(shard), ns, name, fmt.Sprintf("%05d-%05d", first, first+slotBlockSize-1))
-			}
-			for _, cond := range cl.Status.Conditions {
-				gauge(conditionDesc, boolValue(cond.Status == "True"), ns, "RedisCluster", name, cond.Type, cond.Reason)
-			}
+		for i := range clusters.Items {
+			collectCluster(gauge, &clusters.Items[i])
 		}
+	}
+}
+
+// gaugeFunc sends one gauge to Prometheus.
+type gaugeFunc func(desc *prometheus.Desc, value float64, labels ...string)
+
+// collectInstance turns the status of a RedisInstance into gauges.
+func collectInstance(gauge gaugeFunc, i *redisv1.RedisInstance) {
+	ns, name := i.Namespace, i.Name
+	for ordinal := range i.Spec.Instances {
+		pod := fmt.Sprintf("%s-%d", name, ordinal)
+		role := 0.0
+		switch pod {
+		case i.Status.TargetPrimary:
+			role = 2
+		case i.Status.CurrentPrimary:
+			role = 1
+		}
+		gauge(podRoleDesc, role, ns, name, pod)
+	}
+	gauge(epochDesc, float64(i.Status.PrimaryEpoch), ns, name)
+	gauge(instancesDesc, float64(i.Spec.Instances), ns, name)
+	gauge(readyInstancesDesc, float64(i.Status.ReadyInstances), ns, name)
+	for _, v := range i.Status.Volumes {
+		gauge(volumeDesc, 1, ns, name, strconv.Itoa(int(v.Ordinal)), string(v.State))
+	}
+	for _, cond := range i.Status.Conditions {
+		gauge(conditionDesc, boolValue(cond.Status == "True"), ns, "RedisInstance", name, cond.Type, cond.Reason)
+	}
+}
+
+// collectCluster turns the status of a RedisCluster into gauges.
+func collectCluster(gauge gaugeFunc, cl *redisv1.RedisCluster) {
+	ns, name := cl.Namespace, cl.Name
+	for _, s := range cl.Status.Shards {
+		shard := strings.TrimPrefix(s.Name, name+"-")
+		gauge(shardSlotsDesc, float64(slots.Len(strings.Split(s.Slots, ","))), ns, name, shard)
+		if s.Primary != "" {
+			gauge(shardPrimaryDesc, 1, ns, name, shard, s.Primary)
+		}
+	}
+	toMove := 0
+	if cl.Status.SlotMigration != nil {
+		toMove = int(cl.Status.SlotMigration.SlotsToMove)
+	}
+	gauge(slotsToMoveDesc, float64(toMove), ns, name)
+	for block, shard := range slotBlockShards(cl.Status.Shards, name) {
+		first := block * slotBlockSize
+		gauge(slotBlockDesc, float64(shard), ns, name, fmt.Sprintf("%05d-%05d", first, first+slotBlockSize-1))
+	}
+	for _, cond := range cl.Status.Conditions {
+		gauge(conditionDesc, boolValue(cond.Status == "True"), ns, "RedisCluster", name, cond.Type, cond.Reason)
 	}
 }
 

@@ -86,13 +86,8 @@ type RedisInstanceReconciler struct {
 // buildRedisPod returns the Pod of the instance with the given ordinal, with
 // claimName, the PVC bound in status.volumes, as its data volume.
 func buildRedisPod(instance *redisv1.RedisInstance, ordinal int32, operatorImage, claimName string) *corev1.Pod {
-	runAsNonRoot := true
-	automountToken := false
-	runAsUser := int64(999)
-	allowPrivEsc := false
-
-	containerSecurity := &corev1.SecurityContext{
-		AllowPrivilegeEscalation: &allowPrivEsc,
+	security := &corev1.SecurityContext{
+		AllowPrivilegeEscalation: new(false),
 		Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
 	}
 	controllerMount := corev1.VolumeMount{Name: controllerVolume, MountPath: controllerDir}
@@ -108,108 +103,84 @@ func buildRedisPod(instance *redisv1.RedisInstance, ordinal int32, operatorImage
 			Hostname:                     instancePodName(instance, ordinal),
 			Subdomain:                    headlessServiceName(instance),
 			ServiceAccountName:           instanceAccountName(instance),
-			AutomountServiceAccountToken: &automountToken,
+			AutomountServiceAccountToken: new(false),
 			SecurityContext: &corev1.PodSecurityContext{
-				RunAsUser:    &runAsUser,
-				FSGroup:      &runAsUser,
-				RunAsNonRoot: &runAsNonRoot,
-				SeccompProfile: &corev1.SeccompProfile{
-					Type: corev1.SeccompProfileTypeRuntimeDefault,
-				},
+				RunAsUser:      new(int64(999)),
+				FSGroup:        new(int64(999)),
+				RunAsNonRoot:   new(true),
+				SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
 			},
-			InitContainers: []corev1.Container{
-				{
-					Name:            "bootstrap",
-					Image:           operatorImage,
-					Command:         []string{"/manager", "bootstrap", managerPath},
-					VolumeMounts:    []corev1.VolumeMount{controllerMount},
-					SecurityContext: containerSecurity,
-				},
-			},
-			Containers: []corev1.Container{
-				{
-					Name:  appName,
-					Image: instance.Spec.Image,
-					Ports: []corev1.ContainerPort{
-						{ContainerPort: redisPort, Name: appName},
-						{ContainerPort: instancemanager.ProbePort, Name: "probes"},
-						{ContainerPort: instancemanager.StatusPort, Name: "status"},
-					},
-					ReadinessProbe: imProbe("/readyz"),
-					LivenessProbe:  imProbe("/healthz"),
-					Command:        instanceCommand(instance),
-					Env: []corev1.EnvVar{
-						fieldEnv("POD_NAME", "metadata.name"),
-						fieldEnv("POD_NAMESPACE", "metadata.namespace"),
-					},
-					Resources: instance.Spec.Resources,
-					VolumeMounts: []corev1.VolumeMount{
-						{
-							Name:      "data",
-							MountPath: "/data",
-						},
-						controllerMount,
-						{
-							Name:      certificatesVolume,
-							MountPath: instancemanager.CertificatesDir,
-							ReadOnly:  true,
-						},
-						{
-							Name:      internalAuthVolume,
-							MountPath: instancemanager.InternalAuthDir,
-							ReadOnly:  true,
-						},
-						{
-							Name:      apiAccessVolume,
-							MountPath: serviceAccountDir,
-							ReadOnly:  true,
-						},
-					},
-					SecurityContext: containerSecurity,
-				},
-			},
-			Volumes: []corev1.Volume{
-				{
-					Name:         controllerVolume,
-					VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}},
-				},
-				{Name: apiAccessVolume, VolumeSource: apiAccessVolumeSource()},
-				{
-					Name: internalAuthVolume,
-					VolumeSource: corev1.VolumeSource{
-						Secret: &corev1.SecretVolumeSource{SecretName: internalAuthSecretName(instance)},
-					},
-				},
-				{
-					Name: "data",
-					VolumeSource: corev1.VolumeSource{
-						PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
-							ClaimName: claimName,
-						},
-					},
-				},
-				{
-					Name: certificatesVolume,
-					VolumeSource: corev1.VolumeSource{
-						Secret: &corev1.SecretVolumeSource{SecretName: serverSecretName(instance)},
-					},
-				},
-			},
+			InitContainers: []corev1.Container{{
+				Name:            "bootstrap",
+				Image:           operatorImage,
+				Command:         []string{"/manager", "bootstrap", managerPath},
+				VolumeMounts:    []corev1.VolumeMount{controllerMount},
+				SecurityContext: security,
+			}},
+			Containers: []corev1.Container{redisContainer(instance, controllerMount, security)},
+			Volumes:    podVolumes(instance, claimName),
 		},
 	}
 
 	if instance.Spec.TLS.TLSEnabled() {
 		mountRedisTLS(pod, instance)
 	}
-	if clusterOf(instance) != "" {
-		redis := &pod.Spec.Containers[0]
-		redis.Ports = append(redis.Ports, corev1.ContainerPort{ContainerPort: clusterBusPort, Name: "cluster-bus"})
-	}
 	if instance.Spec.Monitoring.Enabled {
-		pod.Spec.Containers = append(pod.Spec.Containers, exporterContainer(instance, controllerMount, containerSecurity))
+		pod.Spec.Containers = append(pod.Spec.Containers, exporterContainer(instance, controllerMount, security))
 	}
 	pod.Annotations = map[string]string{annotationSpecHash: specHash(&pod.Spec)}
 	return pod
+}
+
+// redisContainer runs the Instance Manager, which starts redis-server.
+func redisContainer(instance *redisv1.RedisInstance, controllerMount corev1.VolumeMount,
+	security *corev1.SecurityContext) corev1.Container {
+	ports := []corev1.ContainerPort{
+		{ContainerPort: redisPort, Name: appName},
+		{ContainerPort: instancemanager.ProbePort, Name: "probes"},
+		{ContainerPort: instancemanager.StatusPort, Name: "status"},
+	}
+	if clusterOf(instance) != "" {
+		ports = append(ports, corev1.ContainerPort{ContainerPort: clusterBusPort, Name: "cluster-bus"})
+	}
+	return corev1.Container{
+		Name:           appName,
+		Image:          instance.Spec.Image,
+		Ports:          ports,
+		ReadinessProbe: imProbe("/readyz"),
+		LivenessProbe:  imProbe("/healthz"),
+		Command:        instanceCommand(instance),
+		Env: []corev1.EnvVar{
+			fieldEnv("POD_NAME", "metadata.name"),
+			fieldEnv("POD_NAMESPACE", "metadata.namespace"),
+		},
+		Resources: instance.Spec.Resources,
+		VolumeMounts: []corev1.VolumeMount{
+			{Name: "data", MountPath: "/data"},
+			controllerMount,
+			{Name: certificatesVolume, MountPath: instancemanager.CertificatesDir, ReadOnly: true},
+			{Name: internalAuthVolume, MountPath: instancemanager.InternalAuthDir, ReadOnly: true},
+			{Name: apiAccessVolume, MountPath: serviceAccountDir, ReadOnly: true},
+		},
+		SecurityContext: security,
+	}
+}
+
+// podVolumes returns the volumes of a Pod of the instance, with claimName as
+// its data volume.
+func podVolumes(instance *redisv1.RedisInstance, claimName string) []corev1.Volume {
+	secret := func(name string) corev1.VolumeSource {
+		return corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: name}}
+	}
+	return []corev1.Volume{
+		{Name: controllerVolume, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+		{Name: apiAccessVolume, VolumeSource: apiAccessVolumeSource()},
+		{Name: internalAuthVolume, VolumeSource: secret(internalAuthSecretName(instance))},
+		{Name: "data", VolumeSource: corev1.VolumeSource{
+			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: claimName},
+		}},
+		{Name: certificatesVolume, VolumeSource: secret(serverSecretName(instance))},
+	}
 }
 
 // instanceCommand runs the Instance Manager, which starts redis-server.

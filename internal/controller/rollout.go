@@ -85,6 +85,15 @@ func (r *RedisInstanceReconciler) reconcileRollout(ctx context.Context, instance
 	}
 
 	// Only the primary is left.
+	return r.updatePrimary(ctx, instance, primary)
+}
+
+// updatePrimary replaces the outdated primary: at once when it has no
+// replica, else after a switchover or, in a shard, a CLUSTER FAILOVER to the
+// lowest replica. It returns how long to wait before retrying a failed
+// switchover, or 0.
+func (r *RedisInstanceReconciler) updatePrimary(ctx context.Context, instance *redisv1.RedisInstance,
+	primary int32) (time.Duration, error) {
 	if instance.Spec.Instances == 1 {
 		// No replica can take over: clients wait until the new Pod is up.
 		return 0, r.replacePod(ctx, instance, primary)

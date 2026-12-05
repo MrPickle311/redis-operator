@@ -88,30 +88,14 @@ func (r *RedisInstanceReconciler) reconcileVolumeFailures(ctx context.Context, i
 		return nil // the switchover asked by the user moves the primary anyway
 	}
 
-	nodeLost := map[int32]bool{}
-	if instance.Spec.Storage.RecreateOnNodeLoss {
-		for _, vol := range instance.Status.Volumes {
-			if !vol.External && vol.Ordinal != primaryOrdinal(instance) && vol.Ordinal < instance.Spec.Instances {
-				nodeLost[vol.Ordinal] = r.volumeNodeLost(ctx, instance, vol)
-			}
-		}
-	}
+	nodeLost := r.replicaNodesLost(ctx, instance)
 	ordinal, action := volumeFailureAction(instance, ready, nodeLost)
 	name := instancePodName(instance, ordinal)
 	claim := volumeOf(instance, ordinal).ClaimName
 	logger := logf.FromContext(ctx)
 	switch action {
 	case switchOverPrimary:
-		target, ok := r.failoverCandidate(ctx, instance)
-		if !ok {
-			return nil
-		}
-		r.Recorder.Eventf(instance, nil, corev1.EventTypeWarning, "PrimaryVolumeFailing", "Switchover",
-			"Switching over to %s: PVC %s of the primary %s is %s", target, claim, name, volumeOf(instance, ordinal).State)
-		if clusterOf(instance) != "" {
-			return r.startClusterFailover(ctx, instance, target, "PVC "+claim+" of the master is "+string(volumeOf(instance, ordinal).State))
-		}
-		return r.startSwitchover(ctx, instance, target, "PVC "+claim+" of the primary is "+string(volumeOf(instance, ordinal).State))
+		return r.switchOverFailingPrimary(ctx, instance, ordinal)
 	case deleteReplicaPod:
 		startVolumeOperation(ctx, instance, ordinal, "volume replaced", "PVC "+claim+" is being deleted")
 		r.Recorder.Eventf(instance, nil, corev1.EventTypeWarning, "ReplicaVolumeFailing", "DeletePod",
@@ -134,6 +118,37 @@ func (r *RedisInstanceReconciler) reconcileVolumeFailures(ctx context.Context, i
 		return r.Status().Update(ctx, instance)
 	}
 	return nil
+}
+
+// replicaNodesLost tells, with spec.storage.recreateOnNodeLoss, which
+// generated volumes of replicas are local to a node that is gone.
+func (r *RedisInstanceReconciler) replicaNodesLost(ctx context.Context, instance *redisv1.RedisInstance) map[int32]bool {
+	nodeLost := map[int32]bool{}
+	if !instance.Spec.Storage.RecreateOnNodeLoss {
+		return nodeLost
+	}
+	for _, vol := range instance.Status.Volumes {
+		if !vol.External && vol.Ordinal != primaryOrdinal(instance) && vol.Ordinal < instance.Spec.Instances {
+			nodeLost[vol.Ordinal] = r.volumeNodeLost(ctx, instance, vol)
+		}
+	}
+	return nodeLost
+}
+
+// switchOverFailingPrimary moves the primary, whose volume fails, to a
+// replica: by a switchover or, in a shard, a CLUSTER FAILOVER.
+func (r *RedisInstanceReconciler) switchOverFailingPrimary(ctx context.Context, instance *redisv1.RedisInstance, ordinal int32) error {
+	target, ok := r.failoverCandidate(ctx, instance)
+	if !ok {
+		return nil
+	}
+	vol := volumeOf(instance, ordinal)
+	r.Recorder.Eventf(instance, nil, corev1.EventTypeWarning, "PrimaryVolumeFailing", "Switchover",
+		"Switching over to %s: PVC %s of the primary %s is %s", target, vol.ClaimName, instancePodName(instance, ordinal), vol.State)
+	if clusterOf(instance) != "" {
+		return r.startClusterFailover(ctx, instance, target, "PVC "+vol.ClaimName+" of the master is "+string(vol.State))
+	}
+	return r.startSwitchover(ctx, instance, target, "PVC "+vol.ClaimName+" of the primary is "+string(vol.State))
 }
 
 // volumeNodeLost reports whether the volume is local to a node that is gone,
