@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"slices"
 	"strconv"
 	"time"
@@ -29,15 +28,6 @@ const reshardBudget = 5 * time.Second
 
 // reshardRequeue is when the next reconcile goes on with the slots.
 const reshardRequeue = time.Second
-
-// RESHARD_REFRESH, a knob of the resharding-cost experiment
-// (docs/experiments/resharding-cost.md) read once at start from the
-// environment of the operator: after a slot, read the status of "all" nodes
-// one by one (default), only the source and target ("pair"), or all at once
-// ("parallel").
-//
-// ponytail: experiment knob, not API; drop or promote after the results.
-var reshardRefresh = os.Getenv("RESHARD_REFRESH")
 
 // shardsIdle reports whether a slot may move while the first total shards
 // are as they are: every instance Ready and no master moving. Ready of a
@@ -106,26 +96,23 @@ func (r *RedisClusterReconciler) moveSlots(ctx context.Context, cluster *redisv1
 		if !done {
 			return t // the budget ran out; the next reconcile goes on with the slot
 		}
-		t = newTopology(r.refreshAfterMove(ctx, cluster, t.nodes, move, total), t.assigned)
+		t = newTopology(r.refreshAfterMove(ctx, cluster, t.nodes, move), t.assigned)
 	}
 }
 
-// refreshAfterMove reads the nodes again after a moved slot, as RESHARD_REFRESH
-// says. Only the source and the target change their slots with a move.
+// refreshAfterMove reads again the status of the source and the target of a
+// moved slot: a move changes the slots of no other node. A failover elsewhere
+// in the meantime is noticed by the next move that touches the shard: the
+// Instance Manager refuses a slot its node no longer serves, and the next
+// reconcile reads every node.
 func (r *RedisClusterReconciler) refreshAfterMove(ctx context.Context, cluster *redisv1.RedisCluster,
-	nodes []clusterNode, move slotMove, total int32) []clusterNode {
-	switch reshardRefresh {
-	case "pair":
-		for i := range nodes {
-			if nodes[i].pod == move.from.pod || nodes[i].pod == move.to.pod {
-				nodes[i].status = r.nodeStatus(ctx, cluster, nodes[i])
-			}
+	nodes []clusterNode, move slotMove) []clusterNode {
+	for i := range nodes {
+		if nodes[i].pod == move.from.pod || nodes[i].pod == move.to.pod {
+			nodes[i].status = r.nodeStatus(ctx, cluster, nodes[i])
 		}
-		return nodes
-	case "parallel":
-		return r.clusterNodesParallel(ctx, cluster, total)
 	}
-	return r.clusterNodes(ctx, cluster, total)
+	return nodes
 }
 
 // moveSlot moves the keys of the slot and hands it over: the target imports

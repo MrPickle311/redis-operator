@@ -20,7 +20,6 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -241,17 +240,6 @@ func (r *RedisClusterReconciler) clusterNodes(ctx context.Context, cluster *redi
 	for i := range nodes {
 		nodes[i].status = r.nodeStatus(ctx, cluster, nodes[i])
 	}
-	return nodes
-}
-
-// clusterNodesParallel is clusterNodes with every status read at once.
-func (r *RedisClusterReconciler) clusterNodesParallel(ctx context.Context, cluster *redisv1.RedisCluster, total int32) []clusterNode {
-	nodes := shardNodeList(cluster, total)
-	var wg sync.WaitGroup
-	for i := range nodes {
-		wg.Go(func() { nodes[i].status = r.nodeStatus(ctx, cluster, nodes[i]) })
-	}
-	wg.Wait()
 	return nodes
 }
 

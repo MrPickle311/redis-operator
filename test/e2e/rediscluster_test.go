@@ -541,7 +541,7 @@ func rcSpecs(rcNamespace string, resharding bool) {
 		Expect(cli("client", seed, "-c", "get", key)).To(Equal("source"))
 	})
 
-	It("shrinks to 3 shards: the slots and keys leave rc-3, then its RedisInstance and PVCs go and the others forget it (decision 6)", func() {
+	It("shrinks to 3 shards, moving the 4096 slots of rc-3 in under a minute: after a slot it reads only the source and the target (decision 9)", func() {
 		rc3IDs = []string{cli("client", nodeFQDN("rc-3-0"), "cluster", "myid"), cli("client", nodeFQDN("rc-3-1"), "cluster", "myid")}
 		Expect(kubectlApply(sampler("sampler-shrink", primaryOf("rc-3")))).To(Succeed())
 		_, err := kubectl("wait", "pod", "sampler-shrink", "-n", rcNamespace, "--for=condition=Ready", "--timeout=2m")
@@ -549,6 +549,15 @@ func rcSpecs(rcNamespace string, resharding bool) {
 
 		_, err = kubectl("patch", "rediscluster", rcName, "-n", rcNamespace, "--type=merge", "-p", `{"spec":{"shards":3}}`)
 		Expect(err).NotTo(HaveOccurred())
+		start := time.Now()
+		Eventually(func() int { return len(slotsOf(primaryOf("rc-3"))) }, 3*time.Minute, time.Second).Should(BeZero())
+		took := time.Since(start)
+		_, _ = fmt.Fprintf(GinkgoWriter, "4096 slots left rc-3 in %s\n", took)
+		// Reading every node after every slot took about two minutes here.
+		Expect(took).To(BeNumerically("<", time.Minute))
+	})
+
+	It("then its RedisInstance and PVCs go, and the others forget it (decision 6)", func() {
 		Eventually(func() error {
 			_, err := kubectl("get", "redisinstance", "rc-3", "-n", rcNamespace)
 			return err

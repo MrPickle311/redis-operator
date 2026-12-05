@@ -1917,8 +1917,17 @@ The decisions, and why:
    finish. One reconcile moves slots for up to 5 s, one call of the
    Instance Manager runs `MIGRATE` for up to 5 s, and the reconcile a
    second after it goes on, so the status, with the slots of every shard,
-   follows every few seconds. That is about 50 slots a second without keys: 3 → 4 takes about
-   two minutes, plus the time to send the keys.
+   follows every few seconds. That is about 100 slots a second without keys: 3 → 4 takes under
+   a minute, plus the time to send the keys.
+9. **After a slot, only the source and the target are read again.** A move
+   changes the slots of no other node, and reading every node after every
+   slot made a resharding three times slower at 18 nodes (430 s against
+   136 s, see `docs/experiments/resharding-cost/findings.md`). A failover
+   elsewhere in the meantime shows up at the next slot of that shard: the
+   Instance Manager hands a slot over only when its node serves it or the
+   target does already. An old master that lost the slot to its replica
+   answers with an error instead, and the next reconcile reads every node
+   and moves the slot on from the new master, which has its keys.
 
 **Resuming.** The operator keeps no state of a move: the flags are in
 `nodes.conf` of the nodes and in `CLUSTER NODES` (`[5460->-<id>]`,
