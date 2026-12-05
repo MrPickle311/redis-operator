@@ -380,8 +380,10 @@ func clusterImporting(ctx context.Context, rdb *redis.Client, req ClusterRequest
 
 // clusterMigrate moves the keys of req.Slot to the master req.NodeID at
 // req.Host, which must be importing it, for up to budget. Done means the slot
-// is empty here, or not served here at all; then /cluster/setnode hands it
-// over. A key that exists on the target already stops it: overwriting it
+// is empty here, or served by the target already; then /cluster/setnode hands
+// it over. A slot that another node serves is an error: after a failover of
+// this master its keys are on the new one, and handing the slot over would
+// lose them. A key that exists on the target already stops it: overwriting it
 // could lose the newer of the two, so a person decides.
 func clusterMigrate(ctx context.Context, rdb *redis.Client, req ClusterRequest, budget time.Duration) (MigrateResponse, error) {
 	status, err := readClusterStatus(ctx, rdb)
@@ -389,6 +391,13 @@ func clusterMigrate(ctx context.Context, rdb *redis.Client, req ClusterRequest, 
 		return MigrateResponse{}, err
 	}
 	if !slots.Contains(status.Slots, req.Slot) {
+		text, err := rdb.ClusterNodes(ctx).Result()
+		if err != nil {
+			return MigrateResponse{}, err
+		}
+		if owner := slotOwner(parseClusterNodes(text), req.Slot); owner != req.NodeID {
+			return MigrateResponse{}, fmt.Errorf("slot %d is served by %q, neither this node nor the target", req.Slot, owner)
+		}
 		return MigrateResponse{Done: true}, nil
 	}
 	var response MigrateResponse

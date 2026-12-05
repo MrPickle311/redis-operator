@@ -209,6 +209,13 @@ func TestSlotMigrationOnRedis(t *testing.T) {
 	if err != nil || !response.Done || response.Changed {
 		t.Fatalf("clusterMigrate() of a slot moved already = %+v, %v", response, err)
 	}
+	// A node that does not serve the slot, while the target does not either,
+	// e.g. an old master after a failover, must not report it done.
+	other := int(a.ClusterKeySlot(ctx, "{o}").Val())
+	if response, err := clusterMigrate(ctx, b, ClusterRequest{Slot: other, Host: hostB, NodeID: idB}, time.Minute); err == nil ||
+		response.Done {
+		t.Fatalf("clusterMigrate() of slot %d that a serves = %+v, %v, want an error", other, response, err)
+	}
 
 	// A key the target has already stops the migration, with its name.
 	busy := int(a.ClusterKeySlot(ctx, "{n}").Val())
