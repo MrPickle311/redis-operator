@@ -498,7 +498,7 @@ func TestPlanCluster(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := planCluster(tt.nodes, 2, 2, tt.assigned); !reflect.DeepEqual(got, tt.want) {
+			if got := planCluster(newTopology(tt.nodes, tt.assigned), 2, 2); !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("planCluster() =\n%+v\nwant\n%+v", got, tt.want)
 			}
 		})
@@ -622,7 +622,7 @@ func TestNextSlotMove(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			got := ""
-			if move, ok := nextSlotMove(tt.nodes, tt.shards, tt.assigned); ok {
+			if move, ok := nextSlotMove(newTopology(tt.nodes, tt.assigned), tt.shards); ok {
 				got = fmt.Sprintf("%d %s→%s", move.slot, move.from.pod, move.to.pod)
 			}
 			if got != tt.want {
@@ -653,8 +653,9 @@ func TestSlotMovesAreMinimal(t *testing.T) {
 				nodes = append(nodes, clusterNode{shard: shard, pod: strconv.Itoa(int(shard)),
 					status: &instancemanager.ClusterStatus{NodeID: strconv.Itoa(int(shard)), Slots: ranges}})
 			}
-			move, ok := nextSlotMove(nodes, shards, nil)
-			if left := slotsToMove(nodes, shards); left != 4096-moves {
+			topo := newTopology(nodes, nil)
+			move, ok := nextSlotMove(topo, shards)
+			if left := topo.slotsToMove(shards); left != 4096-moves {
 				t.Fatalf("slotsToMove() = %d after %d moves, want %d", left, moves, 4096-moves)
 			}
 			if !ok {

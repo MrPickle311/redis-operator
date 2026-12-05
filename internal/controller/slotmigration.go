@@ -65,29 +65,28 @@ func (r *RedisClusterReconciler) shardsIdle(ctx context.Context, cluster *redisv
 // shards in turn start no CLUSTER FAILOVER while status.slotMigration is set,
 // as a failover loses the MIGRATING flag of the source. It records the
 // progress in status.slotMigration and the condition Migrating, and returns
-// the nodes as they are after the moves.
+// the topology as it is after the moves.
 func (r *RedisClusterReconciler) moveSlots(ctx context.Context, cluster *redisv1.RedisCluster,
-	nodes []clusterNode, total int32) []clusterNode {
-	assigned := assignedShards(cluster)
+	t topology, total int32) topology {
 	deadline := time.Now().Add(reshardBudget)
 	for {
 		// The slots of a node that does not answer are not counted.
-		if slices.ContainsFunc(nodes, func(n clusterNode) bool { return n.status == nil }) {
+		if !t.answering() {
 			if cluster.Status.SlotMigration != nil {
 				setMigrating(cluster, metav1.ConditionTrue, "Waiting", fmt.Sprintf("%d slots to move; waiting for "+
 					"every node to answer", cluster.Status.SlotMigration.SlotsToMove))
 			}
-			return nodes
+			return t
 		}
-		move, ok := nextSlotMove(nodes, cluster.Spec.Shards, assigned)
-		toMove := slotsToMove(nodes, cluster.Spec.Shards)
+		move, ok := nextSlotMove(t, cluster.Spec.Shards)
+		toMove := t.slotsToMove(cluster.Spec.Shards)
 		if ok {
 			toMove = max(toMove, 1) // a slot on the way may be all that is left
 		}
 		if toMove == 0 {
 			cluster.Status.SlotMigration = nil
 			setMigrating(cluster, metav1.ConditionFalse, "Balanced", "Every shard serves its share of the slots")
-			return nodes
+			return t
 		}
 		cluster.Status.SlotMigration = &redisv1.SlotMigration{SlotsToMove: int32(toMove)}
 
@@ -95,13 +94,13 @@ func (r *RedisClusterReconciler) moveSlots(ctx context.Context, cluster *redisv1
 		case !ok:
 			setMigrating(cluster, metav1.ConditionTrue, "Waiting", fmt.Sprintf("%d slots to move; waiting for every slot "+
 				"to have a master, and for a slot on the way to name a node of a shard", toMove))
-			return nodes
+			return t
 		case !r.shardsIdle(ctx, cluster, total):
 			setMigrating(cluster, metav1.ConditionTrue, "Waiting", fmt.Sprintf("%d slots to move; waiting for every "+
 				"instance of every shard to be Ready, without a master moving", toMove))
-			return nodes
+			return t
 		case time.Now().After(deadline):
-			return nodes
+			return t
 		}
 		setMigrating(cluster, metav1.ConditionTrue, "Moving",
 			fmt.Sprintf("Moving slot %d from %s to %s; %d slots to move", move.slot, move.from.pod, move.to.pod, toMove))
@@ -113,9 +112,9 @@ func (r *RedisClusterReconciler) moveSlots(ctx context.Context, cluster *redisv1
 			} else {
 				logf.FromContext(ctx).Error(err, "Failed to move slot", "slot", move.slot, "from", move.from.pod, "to", move.to.pod)
 			}
-			return nodes
+			return t
 		}
-		nodes = r.refreshAfterMove(ctx, cluster, nodes, move, total)
+		t = newTopology(r.refreshAfterMove(ctx, cluster, t.nodes, move, total), t.assigned)
 	}
 }
 
@@ -181,13 +180,12 @@ func (r *RedisClusterReconciler) moveSlot(ctx context.Context, cluster *redisv1.
 //   - no node has a slot on the way: the last move may still have to hand
 //     its slot over on the source.
 func (r *RedisClusterReconciler) removeDrainedShards(ctx context.Context, cluster *redisv1.RedisCluster,
-	nodes []clusterNode, total int32) error {
+	t topology, total int32) error {
 	if total == cluster.Spec.Shards {
 		return nil // no shard to remove
 	}
-	owners := slotOwners(nodes)
-	servedByRemaining := !slices.ContainsFunc(owners, func(o int) bool { return o < 0 || nodes[o].shard >= cluster.Spec.Shards })
-	if !servedByRemaining || slices.ContainsFunc(nodes, hasSlotFlags) {
+	servedByRemaining := !slices.ContainsFunc(t.owners, func(o int) bool { return o < 0 || t.nodes[o].shard >= cluster.Spec.Shards })
+	if !servedByRemaining || slices.ContainsFunc(t.nodes, hasSlotFlags) {
 		return nil
 	}
 	for shard := cluster.Spec.Shards; shard < total; shard++ {

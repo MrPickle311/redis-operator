@@ -111,8 +111,8 @@ func (r *RedisClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		return ctrl.Result{}, err
 	}
 
-	nodes := r.clusterNodes(ctx, &cluster, total)
-	actions := planCluster(nodes, cluster.Spec.Shards, cluster.Spec.InstancesPerShard, assignedShards(&cluster))
+	topo := newTopology(r.clusterNodes(ctx, &cluster, total), assignedShards(&cluster))
+	actions := planCluster(topo, cluster.Spec.Shards, cluster.Spec.InstancesPerShard)
 	for _, action := range actions {
 		changed, err := r.InstanceManager.Cluster(ctx, action.host, action.command, action.req)
 		if err != nil {
@@ -124,13 +124,13 @@ func (r *RedisClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request
 
 	// Once built: the slots move to masters with their replicas.
 	if len(actions) == 0 {
-		nodes = r.moveSlots(ctx, &cluster, nodes, total)
-		if err := r.removeDrainedShards(ctx, &cluster, nodes, total); err != nil {
+		topo = r.moveSlots(ctx, &cluster, topo, total)
+		if err := r.removeDrainedShards(ctx, &cluster, topo, total); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
 
-	setClusterStatus(&cluster, nodes, total, shardsReady)
+	setClusterStatus(&cluster, topo, total, shardsReady)
 	// An Event per change of Migrating marks when a resharding starts, waits and ends.
 	before := meta.FindStatusCondition(oldStatus.Conditions, redisv1.ConditionMigrating)
 	if now := meta.FindStatusCondition(cluster.Status.Conditions, redisv1.ConditionMigrating); now != nil &&
@@ -302,7 +302,7 @@ func assignedShards(cluster *redisv1.RedisCluster) map[int32]bool {
 // setClusterStatus records the master and the slots of every one of the first
 // total shards, the state of the cluster and the conditions SlotsCovered and
 // Ready. A shard without a master keeps the slots it had, see planCluster.
-func setClusterStatus(cluster *redisv1.RedisCluster, nodes []clusterNode, total int32, shardsReady bool) {
+func setClusterStatus(cluster *redisv1.RedisCluster, t topology, total int32, shardsReady bool) {
 	previous := map[string]string{}
 	for _, s := range cluster.Status.Shards {
 		previous[s.Name] = s.Slots
@@ -312,7 +312,7 @@ func setClusterStatus(cluster *redisv1.RedisCluster, nodes []clusterNode, total 
 	var served []string
 	for shard := range total {
 		status := redisv1.ShardStatus{Name: shardName(cluster, shard), Slots: previous[shardName(cluster, shard)]}
-		if master := shardMaster(shardNodes(nodes, shard)); master != nil {
+		if master := t.master(shard); master != nil {
 			status.Primary, status.Slots = master.pod, strings.Join(master.status.Slots, ",")
 			served = append(served, master.status.Slots...)
 			// A master tells the state of the cluster as it sees it.

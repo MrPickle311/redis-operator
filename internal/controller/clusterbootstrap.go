@@ -8,15 +8,6 @@ import (
 	"github.com/MrPickle311/redis-operator/internal/slots"
 )
 
-// clusterNode is what the operator knows about one node of a RedisCluster.
-type clusterNode struct {
-	shard int32
-	pod   string
-	host  string // the Pod DNS name
-	// status is nil while the node does not answer in cluster mode.
-	status *instancemanager.ClusterStatus
-}
-
 // clusterAction is a command of the Instance Manager API for one node.
 type clusterAction struct {
 	host, command string
@@ -29,7 +20,7 @@ func slotRange(shard, shards int32) string {
 	return fmt.Sprintf("%d-%d", first, end-1)
 }
 
-// planCluster returns the next commands that build the cluster from nodes,
+// planCluster returns the next commands that build the cluster from t,
 // ordered by shard and ordinal. Each stage needs the previous one done, so
 // only the first stage with work returns commands, and a later reconcile goes
 // on: the nodes meet, then the first node of every shard takes the slots of
@@ -38,10 +29,11 @@ func slotRange(shard, shards int32) string {
 // its slots once: losing them all, e.g. with every volume, needs a person, as
 // handing them out again would serve an empty dataset. A shard added later
 // finds its slots served by the others and gets them by nextSlotMove.
-func planCluster(nodes []clusterNode, shards, perShard int32, assigned map[int32]bool) []clusterAction {
-	if slices.ContainsFunc(nodes, func(n clusterNode) bool { return n.status == nil }) {
+func planCluster(t topology, shards, perShard int32) []clusterAction {
+	if !t.answering() {
 		return nil // every node must answer before the cluster changes
 	}
+	nodes := t.nodes
 	var actions []clusterAction
 	// One node meets every other one; gossip tells the rest. Also when a node
 	// cannot reach one that runs: after every Pod restarted, each node knows
@@ -59,12 +51,11 @@ func planCluster(nodes []clusterNode, shards, perShard int32, assigned map[int32
 		}
 		return actions
 	}
-	owners := slotOwners(nodes)
 	for shard := range shards {
-		members := shardNodes(nodes, shard)
+		members := t.members(shard)
 		first, end := slots.Share(shard, shards)
-		free := !slices.ContainsFunc(owners[first:end], func(o int) bool { return o >= 0 })
-		if len(members) > 0 && shardMaster(members) == nil && !assigned[shard] && free {
+		free := !slices.ContainsFunc(t.owners[first:end], func(o int) bool { return o >= 0 })
+		if len(members) > 0 && t.master(shard) == nil && !t.assigned[shard] && free {
 			actions = append(actions, clusterAction{members[0].host, "addslots",
 				instancemanager.ClusterRequest{Slots: slotRange(shard, shards)}})
 		}
@@ -73,12 +64,11 @@ func planCluster(nodes []clusterNode, shards, perShard int32, assigned map[int32
 		return actions
 	}
 	for shard := range shards {
-		members := shardNodes(nodes, shard)
-		master := shardLeader(members, assigned[shard])
+		master := t.leader(shard)
 		if master == nil {
 			continue
 		}
-		for _, node := range members {
+		for _, node := range t.members(shard) {
 			if node.status.NodeID != master.status.NodeID && len(node.status.Slots) == 0 &&
 				(node.status.MasterID != master.status.NodeID || node.status.StaleMaster) {
 				actions = append(actions, clusterAction{node.host, "replicate",
@@ -89,7 +79,7 @@ func planCluster(nodes []clusterNode, shards, perShard int32, assigned map[int32
 	if len(actions) > 0 {
 		return actions
 	}
-	return forgetGone(nodes, shards, perShard, assigned)
+	return forgetGone(t, shards, perShard)
 }
 
 // forgetGone makes every node forget the IDs that no node has: a node that
@@ -97,21 +87,21 @@ func planCluster(nodes []clusterNode, shards, perShard int32, assigned map[int32
 // failed. Only once every node answers, so the ID of a node that is down is
 // kept, and every shard has a master: an old master still holding the slots
 // is what its replica takes over from.
-func forgetGone(nodes []clusterNode, shards, perShard int32, assigned map[int32]bool) []clusterAction {
-	if len(nodes) != int(shards*perShard) {
+func forgetGone(t topology, shards, perShard int32) []clusterAction {
+	if len(t.nodes) != int(shards*perShard) {
 		return nil
 	}
 	live := map[string]bool{}
-	for _, node := range nodes {
+	for _, node := range t.nodes {
 		live[node.status.NodeID] = true
 	}
 	for shard := range shards {
-		if shardLeader(shardNodes(nodes, shard), assigned[shard]) == nil {
+		if t.leader(shard) == nil {
 			return nil
 		}
 	}
 	var actions []clusterAction
-	for _, node := range nodes {
+	for _, node := range t.nodes {
 		for _, id := range node.status.Nodes {
 			if !live[id] {
 				actions = append(actions, clusterAction{node.host, "forget", instancemanager.ClusterRequest{NodeID: id}})
@@ -119,36 +109,6 @@ func forgetGone(nodes []clusterNode, shards, perShard int32, assigned map[int32]
 		}
 	}
 	return actions
-}
-
-func shardNodes(nodes []clusterNode, shard int32) []clusterNode {
-	var members []clusterNode
-	for _, node := range nodes {
-		if node.shard == shard {
-			members = append(members, node)
-		}
-	}
-	return members
-}
-
-// shardMaster returns the node of the shard that serves slots, or nil.
-func shardMaster(members []clusterNode) *clusterNode {
-	for i := range members {
-		if members[i].status != nil && len(members[i].status.Slots) > 0 {
-			return &members[i]
-		}
-	}
-	return nil
-}
-
-// shardLeader returns the master of the shard: the node that serves slots or,
-// in a shard that never had any, its first node, an empty master the others
-// replicate until slots move to it.
-func shardLeader(members []clusterNode, assigned bool) *clusterNode {
-	if master := shardMaster(members); master != nil || assigned || len(members) == 0 {
-		return master
-	}
-	return &members[0]
 }
 
 // slotMove moves one slot from the master from to the master to.
@@ -163,19 +123,14 @@ type slotMove struct {
 // after a restart, a failover or a move cut short. Nothing moves while a node
 // does not answer, as its slots would look free, or while a slot has no
 // master, as there is nothing to move it from.
-func nextSlotMove(nodes []clusterNode, shards int32, assigned map[int32]bool) (slotMove, bool) {
-	if slices.ContainsFunc(nodes, func(n clusterNode) bool { return n.status == nil }) {
+func nextSlotMove(t topology, shards int32) (slotMove, bool) {
+	if !t.answering() || slices.Contains(t.owners, -1) {
 		return slotMove{}, false
 	}
-	owners := slotOwners(nodes)
-	if slices.Contains(owners, -1) {
-		return slotMove{}, false
+	if slot, ok := flaggedSlot(t.nodes); ok {
+		return finishSlotMove(t, slot)
 	}
-	leader := func(shard int32) *clusterNode { return shardLeader(shardNodes(nodes, shard), assigned[shard]) }
-	if slot, ok := flaggedSlot(nodes); ok {
-		return finishSlotMove(nodes, owners, slot, leader)
-	}
-	return balanceSlotMove(nodes, owners, shards, leader)
+	return balanceSlotMove(t, shards)
 }
 
 // flaggedSlot returns the lowest slot that a node has a MIGRATING or
@@ -204,19 +159,20 @@ func flaggedSlot(nodes []clusterNode) (int, bool) {
 //
 // ponytail: a flag naming a node gone for good, or a target serving the slot
 // with no source left, stops all moves; a person clears the flag.
-func finishSlotMove(nodes []clusterNode, owners []int, slot int, leader func(int32) *clusterNode) (slotMove, bool) {
+func finishSlotMove(t topology, slot int) (slotMove, bool) {
+	nodes := t.nodes
 	toShard := int32(-1)
 	if i := slices.IndexFunc(nodes, func(n clusterNode) bool { return n.status.Importing[slot] != "" }); i >= 0 {
 		toShard = nodes[i].shard
 	} else {
 		for _, node := range nodes {
-			if target := nodeByID(nodes, node.status.Migrating[slot]); target != nil {
+			if target := t.byID(node.status.Migrating[slot]); target != nil {
 				toShard = target.shard
 				break
 			}
 		}
 	}
-	from := nodes[owners[slot]]
+	from := nodes[t.owners[slot]]
 	if from.shard == toShard {
 		i := slices.IndexFunc(nodes, func(n clusterNode) bool { return n.status.Migrating[slot] != "" && n.shard != toShard })
 		if i < 0 {
@@ -224,7 +180,7 @@ func finishSlotMove(nodes []clusterNode, owners []int, slot int, leader func(int
 		}
 		from = nodes[i]
 	}
-	to := leader(toShard)
+	to := t.leader(toShard)
 	if toShard < 0 || to == nil {
 		return slotMove{}, false
 	}
@@ -235,12 +191,13 @@ func finishSlotMove(nodes []clusterNode, owners []int, slot int, leader func(int
 // first shard with more than its share goes to the first shard with less.
 // A slot only ever leaves a shard with too many for one with too few, so no
 // slot moves twice, and the moves are as few as slotsToMove counts.
-func balanceSlotMove(nodes []clusterNode, owners []int, shards int32, leader func(int32) *clusterNode) (slotMove, bool) {
-	counts := shardSlotCounts(nodes, owners)
+func balanceSlotMove(t topology, shards int32) (slotMove, bool) {
+	nodes, owners := t.nodes, t.owners
+	counts := t.slotCounts()
 	var to *clusterNode
 	for shard := range shards {
 		if counts[shard] < slotShare(shard, shards) {
-			if to = leader(shard); to != nil {
+			if to = t.leader(shard); to != nil {
 				break
 			}
 		}
@@ -258,30 +215,6 @@ func balanceSlotMove(nodes []clusterNode, owners []int, shards int32, leader fun
 	return slotMove{}, false
 }
 
-func nodeByID(nodes []clusterNode, id string) *clusterNode {
-	for i := range nodes {
-		if id != "" && nodes[i].status.NodeID == id {
-			return &nodes[i]
-		}
-	}
-	return nil
-}
-
-// hasSlotFlags reports whether the node has a slot on the way in or out.
-func hasSlotFlags(node clusterNode) bool {
-	return node.status != nil && (len(node.status.Migrating) > 0 || len(node.status.Importing) > 0)
-}
-
-// slotsToMove counts the slots nextSlotMove has yet to move to reach the
-// shares of shards.
-func slotsToMove(nodes []clusterNode, shards int32) int {
-	moves := 0
-	for shard, count := range shardSlotCounts(nodes, slotOwners(nodes)) {
-		moves += max(0, count-slotShare(shard, shards))
-	}
-	return moves
-}
-
 // slotShare is how many slots the shard serves once balanced: what slotRange
 // gives it, and none from shards on.
 func slotShare(shard, shards int32) int {
@@ -290,30 +223,4 @@ func slotShare(shard, shards int32) int {
 	}
 	first, end := slots.Share(shard, shards)
 	return end - first
-}
-
-// shardSlotCounts counts the slots of every shard in owners, see slotOwners.
-func shardSlotCounts(nodes []clusterNode, owners []int) map[int32]int {
-	counts := map[int32]int{}
-	for _, o := range owners {
-		if o >= 0 {
-			counts[nodes[o].shard]++
-		}
-	}
-	return counts
-}
-
-// slotOwners returns the index in nodes of the master serving each slot, as
-// the masters tell it, or -1.
-func slotOwners(nodes []clusterNode) []int {
-	owners := slices.Repeat([]int{-1}, slots.Count)
-	for i, node := range nodes {
-		if node.status == nil {
-			continue
-		}
-		for s := range slots.All(node.status.Slots) {
-			owners[s] = i
-		}
-	}
-	return owners
 }
