@@ -48,6 +48,17 @@ func (t topology) answering() bool {
 	return !slices.ContainsFunc(t.nodes, func(n clusterNode) bool { return n.status == nil })
 }
 
+// liveIDs returns the IDs of the nodes.
+func (t topology) liveIDs() map[string]bool {
+	live := map[string]bool{}
+	for _, node := range t.nodes {
+		if node.status != nil {
+			live[node.status.NodeID] = true
+		}
+	}
+	return live
+}
+
 // members returns the nodes of the shard.
 func (t topology) members(shard int32) []clusterNode {
 	var members []clusterNode

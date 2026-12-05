@@ -70,40 +70,32 @@ func (r *RedisClusterReconciler) moveSlots(ctx context.Context, cluster *redisv1
 	t topology, total int32) topology {
 	deadline := time.Now().Add(reshardBudget)
 	for {
-		// The slots of a node that does not answer are not counted.
-		if !t.answering() {
-			if cluster.Status.SlotMigration != nil {
-				setMigrating(cluster, metav1.ConditionTrue, "Waiting", fmt.Sprintf("%d slots to move; waiting for "+
-					"every node to answer", cluster.Status.SlotMigration.SlotsToMove))
-			}
-			return t
-		}
-		move, ok := nextSlotMove(t, cluster.Spec.Shards)
-		toMove := t.slotsToMove(cluster.Spec.Shards)
-		if ok {
-			toMove = max(toMove, 1) // a slot on the way may be all that is left
-		}
-		if toMove == 0 {
+		plan := planSlots(t, cluster.Spec.Shards)
+		if plan.balanced() {
 			cluster.Status.SlotMigration = nil
 			setMigrating(cluster, metav1.ConditionFalse, "Balanced", "Every shard serves its share of the slots")
 			return t
 		}
-		cluster.Status.SlotMigration = &redisv1.SlotMigration{SlotsToMove: int32(toMove)}
-
-		switch {
-		case !ok:
-			setMigrating(cluster, metav1.ConditionTrue, "Waiting", fmt.Sprintf("%d slots to move; waiting for every slot "+
-				"to have a master, and for a slot on the way to name a node of a shard", toMove))
-			return t
-		case !r.shardsIdle(ctx, cluster, total):
-			setMigrating(cluster, metav1.ConditionTrue, "Waiting", fmt.Sprintf("%d slots to move; waiting for every "+
-				"instance of every shard to be Ready, without a master moving", toMove))
-			return t
-		case time.Now().After(deadline):
+		// The count stays as it was while a node does not answer.
+		if plan.toMove > 0 {
+			cluster.Status.SlotMigration = &redisv1.SlotMigration{SlotsToMove: int32(plan.toMove)}
+		}
+		if plan.wait == "" && !r.shardsIdle(ctx, cluster, total) {
+			plan.wait = "every instance of every shard to be Ready, without a master moving"
+		}
+		if plan.wait != "" {
+			if cluster.Status.SlotMigration != nil {
+				setMigrating(cluster, metav1.ConditionTrue, "Waiting", fmt.Sprintf("%d slots to move; waiting for %s",
+					cluster.Status.SlotMigration.SlotsToMove, plan.wait))
+			}
 			return t
 		}
+		if time.Now().After(deadline) {
+			return t
+		}
+		move := plan.move
 		setMigrating(cluster, metav1.ConditionTrue, "Moving",
-			fmt.Sprintf("Moving slot %d from %s to %s; %d slots to move", move.slot, move.from.pod, move.to.pod, toMove))
+			fmt.Sprintf("Moving slot %d from %s to %s; %d slots to move", move.slot, move.from.pod, move.to.pod, plan.toMove))
 
 		if err := r.moveSlot(ctx, cluster, move, deadline); err != nil {
 			if strings.Contains(err.Error(), "BUSYKEY") {
