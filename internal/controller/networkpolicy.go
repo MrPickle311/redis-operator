@@ -155,7 +155,7 @@ func networkPolicySpec(instance *redisv1.RedisInstance, operatorNamespace string
 	// every other one, across the shards, and MIGRATE sends keys to the port
 	// of Redis of a node of another shard.
 	if cluster := clusterOf(instance); cluster != "" {
-		nodes := metav1.LabelSelector{MatchLabels: map[string]string{labelCluster: cluster}}
+		nodes := metav1.LabelSelector{MatchLabels: clusterSelector(cluster)}
 		spec.Ingress = append(spec.Ingress, networkingv1.NetworkPolicyIngressRule{
 			Ports: append(port(clusterBusPort), port(redisPort)...), From: []networkingv1.NetworkPolicyPeer{{PodSelector: &nodes}},
 		})

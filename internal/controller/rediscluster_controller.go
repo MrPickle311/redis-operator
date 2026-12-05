@@ -223,7 +223,7 @@ func (r *RedisClusterReconciler) ensureSeedService(ctx context.Context, cluster 
 	}
 	service.Spec = corev1.ServiceSpec{
 		Type:     corev1.ServiceTypeClusterIP,
-		Selector: map[string]string{labelCluster: cluster.Name},
+		Selector: clusterSelector(cluster.Name),
 		Ports:    []corev1.ServicePort{{Port: redisPort, TargetPort: intstr.FromInt32(redisPort), Name: appName}},
 	}
 	if err := ctrl.SetControllerReference(cluster, service, r.Scheme); err != nil {

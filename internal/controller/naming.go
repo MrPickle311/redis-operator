@@ -144,3 +144,8 @@ func rolePodLabels(instance *redisv1.RedisInstance, role string) map[string]stri
 func instanceSelector(instance *redisv1.RedisInstance) map[string]string {
 	return map[string]string{labelInstance: instance.Name}
 }
+
+// clusterSelector matches every Pod of every shard of the RedisCluster.
+func clusterSelector(cluster string) map[string]string {
+	return map[string]string{labelCluster: cluster}
+}
