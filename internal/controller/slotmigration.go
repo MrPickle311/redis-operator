@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"time"
 
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -176,11 +175,4 @@ func (r *RedisClusterReconciler) removeDrainedShards(ctx context.Context, cluste
 		}
 	}
 	return nil
-}
-
-func setMigrating(cluster *redisv1.RedisCluster, status metav1.ConditionStatus, reason, message string) {
-	meta.SetStatusCondition(&cluster.Status.Conditions, metav1.Condition{
-		Type: redisv1.ConditionMigrating, Status: status, Reason: reason, Message: message,
-		ObservedGeneration: cluster.Generation,
-	})
 }
