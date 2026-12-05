@@ -429,76 +429,23 @@ func (r *RedisInstanceReconciler) deleteOwnedPVC(ctx context.Context, instance *
 	return client.IgnoreNotFound(r.Delete(ctx, &pvc))
 }
 
-// Reconcile is part of the main kubernetes reconciliation loop which aims to
-// move the current state of the cluster closer to the desired state.
-// TODO(user): Modify the Reconcile function to compare the state specified by
-// the RedisInstance object against the actual cluster state, and then
-// perform operations to make the cluster state reflect the state specified by
-// the user.
-//
-// For more details, check Reconcile and its Result here:
-// - https://pkg.go.dev/sigs.k8s.io/controller-runtime@v0.25.0/pkg/reconcile
-func (r *RedisInstanceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) { //nolint:gocyclo // one step per mechanism; splitting it is the planned refactor
-	logger := logf.FromContext(ctx)
-
+// Reconcile brings the Pods, Services, Secrets and replication of a
+// RedisInstance to its spec. A shard of a RedisCluster ends in
+// reconcileShard, any other instance in reconcileStandalone.
+func (r *RedisInstanceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	var instance redisv1.RedisInstance
 	if err := r.Get(ctx, req.NamespacedName, &instance); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	oldStatus := instance.Status.DeepCopy()
+	saved := instance.Status.DeepCopy()
 	// First: it compares with the volumes before this reconcile changes them.
 	startScaling(ctx, &instance)
 	// ponytail: the primary never changes before failover (step 4), so the epoch stays 1.
 	instance.Status.PrimaryEpoch = max(instance.Status.PrimaryEpoch, 1)
 
-	var readyCount int32 = 0
-	memoryUnlimited := false
-	var outdated []int32
-	ready := map[int32]bool{}
-	// settleWait is how long until every Ready Pod has been Ready for
-	// rolloutSettleTime, which the rollout waits for.
-	var settled int32
-	var settleWait time.Duration
-
-	// Before the Pods: they cannot start until the Secrets they mount exist.
-	if err := r.ensureServerSecret(ctx, &instance); err != nil {
+	if err := r.ensureDependents(ctx, &instance); err != nil {
 		return ctrl.Result{}, err
 	}
-	if err := r.reconcileRedisTLS(ctx, &instance); err != nil {
-		return ctrl.Result{}, err
-	}
-	if err := r.ensureInternalAuthSecret(ctx, &instance); err != nil {
-		return ctrl.Result{}, err
-	}
-	if err := r.ensureInstanceAccount(ctx, &instance); err != nil {
-		return ctrl.Result{}, err
-	}
-	if err := r.reconcilePDBs(ctx, &instance); err != nil {
-		return ctrl.Result{}, err
-	}
-	if err := r.reconcileNetworkPolicy(ctx, &instance); err != nil {
-		return ctrl.Result{}, err
-	}
-	if err := r.reconcileACLSecret(ctx, &instance); err != nil {
-		return ctrl.Result{}, err
-	}
-
-	services := []*corev1.Service{buildHeadlessService(&instance)}
-	// A shard has no client Services: clients of a Redis Cluster reach every
-	// node by its name, after the seed Service of the RedisCluster.
-	if clusterOf(&instance) == "" {
-		services = append(services,
-			buildClientService(&instance, "rw", map[string]string{labelRole: rolePrimary}),
-			buildClientService(&instance, "ro", map[string]string{labelRole: roleReplica}),
-			buildClientService(&instance, "r", nil),
-		)
-	}
-	for _, svc := range services {
-		if err := ensureService(ctx, r.Client, r.Scheme, &instance, svc); err != nil {
-			return ctrl.Result{}, err
-		}
-	}
-
 	// Before anything reads the primary: Redis Cluster elects it in a shard.
 	if clusterOf(&instance) != "" {
 		if err := r.observeShardPrimary(ctx, &instance); err != nil {
@@ -519,134 +466,252 @@ func (r *RedisInstanceReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	}
 	// Right away, before any Pod mounts a volume: the binding and the UID of
 	// its PVC must be recorded even when this pass returns early below.
-	if !equality.Semantic.DeepEqual(oldStatus, &instance.Status) {
-		if err := r.Status().Update(ctx, &instance); err != nil {
-			return ctrl.Result{}, err
-		}
-		oldStatus = instance.Status.DeepCopy()
+	if err := r.saveStatus(ctx, &instance, saved); err != nil {
+		return ctrl.Result{}, err
+	}
+	pods, err := r.reconcilePods(ctx, &instance, claims, podExists)
+	if err != nil {
+		// A Pod created meanwhile: its event brings the next pass.
+		return ctrl.Result{}, ignoreAlreadyExists(err)
 	}
 
+	if clusterOf(&instance) != "" {
+		return r.reconcileShard(ctx, &instance, saved, pods)
+	}
+	return r.reconcileStandalone(ctx, &instance, saved, pods)
+}
+
+// ensureDependents creates or updates what the Pods of the instance use:
+// Secrets, the ServiceAccount, PodDisruptionBudgets, the NetworkPolicy and
+// Services. Before the Pods: they cannot start until the Secrets they mount
+// exist.
+func (r *RedisInstanceReconciler) ensureDependents(ctx context.Context, instance *redisv1.RedisInstance) error {
+	for _, ensure := range []func(context.Context, *redisv1.RedisInstance) error{
+		r.ensureServerSecret, r.reconcileRedisTLS, r.ensureInternalAuthSecret, r.ensureInstanceAccount,
+		r.reconcilePDBs, r.reconcileNetworkPolicy, r.reconcileACLSecret, r.ensureServices,
+	} {
+		if err := ensure(ctx, instance); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ensureServices creates the Services of the instance. A shard has no client
+// Services: clients of a Redis Cluster reach every node by its name, after
+// the seed Service of the RedisCluster.
+func (r *RedisInstanceReconciler) ensureServices(ctx context.Context, instance *redisv1.RedisInstance) error {
+	services := []*corev1.Service{buildHeadlessService(instance)}
+	if clusterOf(instance) == "" {
+		services = append(services,
+			buildClientService(instance, "rw", map[string]string{labelRole: rolePrimary}),
+			buildClientService(instance, "ro", map[string]string{labelRole: roleReplica}),
+			buildClientService(instance, "r", nil),
+		)
+	}
+	for _, svc := range services {
+		if err := ensureService(ctx, r.Client, r.Scheme, instance, svc); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// saveStatus writes the status of the instance when it differs from saved,
+// and then copies it into saved.
+func (r *RedisInstanceReconciler) saveStatus(ctx context.Context, instance *redisv1.RedisInstance,
+	saved *redisv1.RedisInstanceStatus) error {
+	if equality.Semantic.DeepEqual(saved, &instance.Status) {
+		return nil
+	}
+	if err := r.Status().Update(ctx, instance); err != nil {
+		return err
+	}
+	instance.Status.DeepCopyInto(saved)
+	return nil
+}
+
+// podsState is what reconcilePods found in the Pods of an instance.
+type podsState struct {
+	// ready holds the ordinals of the Pods that are Ready and not deleted.
+	ready map[int32]bool
+	// outdated holds the ordinals of the Pods the rollout has to update.
+	outdated []int32
+	// settled counts the Pods Ready for rolloutSettleTime, and settleWait is
+	// how long until every Ready Pod is: the rollout waits for that.
+	settled    int32
+	settleWait time.Duration
+	// memoryUnlimited reports a Pod without a memory limit.
+	memoryUnlimited bool
+	// healthy reports that every Pod has settled and every volume is Ready.
+	healthy bool
+}
+
+func (p podsState) readyCount() int32 {
+	return int32(len(p.ready))
+}
+
+// reconcilePods creates the missing Pods of the instance, labels the others
+// with their role and deletes those above spec.instances. A Pod is created
+// only on a Ready volume, one of claims.
+func (r *RedisInstanceReconciler) reconcilePods(ctx context.Context, instance *redisv1.RedisInstance,
+	claims map[int32]string, podExists map[int32]bool) (podsState, error) {
+	pods := podsState{ready: map[int32]bool{}}
 	for ordinal := range instance.Spec.Instances {
 		claimName, ok := claims[ordinal]
 		if !ok && !podExists[ordinal] {
 			continue // no usable volume, reported in StorageReady
 		}
-
-		desiredPod := buildRedisPod(&instance, ordinal, r.OperatorImage, claimName)
-
-		if err := ctrl.SetControllerReference(&instance, desiredPod, r.Scheme); err != nil {
-			return ctrl.Result{}, err
+		if err := r.ensurePod(ctx, instance, ordinal, claimName, &pods); err != nil {
+			return pods, err
 		}
+	}
+	if err := r.cleanupExcessPods(ctx, instance); err != nil {
+		return pods, err
+	}
+	pods.healthy = pods.settled == instance.Spec.Instances && len(claims) == int(instance.Spec.Instances)
+	return pods, nil
+}
 
-		var existingPod corev1.Pod
-		err := r.Get(ctx, types.NamespacedName{
-			Name:      desiredPod.Name,
-			Namespace: desiredPod.Namespace,
-		}, &existingPod)
-
-		if apierrors.IsNotFound(err) {
-			if !ok {
-				continue // the Pod was deleted meanwhile, and its volume is not usable
-			}
-			logger.Info("Creating pod...", "name", desiredPod.Name)
-			if err := r.Create(ctx, desiredPod); err != nil {
-				return ctrl.Result{}, ignoreAlreadyExists(err)
-			}
-			memoryUnlimited = memoryUnlimited || !hasMemoryLimit(desiredPod)
-			continue
-		} else if err != nil {
-			return ctrl.Result{}, err
-		}
-
-		if err := r.ensureRoleLabel(ctx, &instance, &existingPod, podRole(&instance, ordinal)); err != nil {
-			return ctrl.Result{}, err
-		}
-
-		// A deleted Pod is going down even while it still reports Ready.
-		if isPodReady(&existingPod) && existingPod.DeletionTimestamp.IsZero() {
-			readyCount++
-			ready[ordinal] = true
-			if wait := rolloutSettleTime - readyFor(&existingPod); wait > 0 {
-				settleWait = max(settleWait, wait)
-			} else {
-				settled++
-			}
-		}
-		if ok && isOutdated(&existingPod, desiredPod) {
-			outdated = append(outdated, ordinal)
-		}
-		memoryUnlimited = memoryUnlimited || !hasMemoryLimit(&existingPod)
+// ensurePod creates the Pod of the ordinal, or labels the existing one with
+// its role and records its state in pods. claimName is empty while the
+// volume of the Pod is not Ready: then the Pod is neither created nor
+// updated.
+func (r *RedisInstanceReconciler) ensurePod(ctx context.Context, instance *redisv1.RedisInstance, ordinal int32,
+	claimName string, pods *podsState) error {
+	desired := buildRedisPod(instance, ordinal, r.OperatorImage, claimName)
+	if err := ctrl.SetControllerReference(instance, desired, r.Scheme); err != nil {
+		return err
 	}
 
-	if err := r.cleanupExcessPods(ctx, &instance); err != nil {
-		return ctrl.Result{}, err
-	}
-	healthy := settled == instance.Spec.Instances && len(claims) == int(instance.Spec.Instances)
-	if clusterOf(&instance) != "" {
-		return r.reconcileShard(ctx, &instance, oldStatus, readyCount, ready, outdated, healthy, memoryUnlimited)
+	var existing corev1.Pod
+	err := r.Get(ctx, client.ObjectKeyFromObject(desired), &existing)
+	if apierrors.IsNotFound(err) {
+		if claimName == "" {
+			return nil // the Pod was deleted meanwhile, and its volume is not usable
+		}
+		logf.FromContext(ctx).Info("Creating Pod", "name", desired.Name)
+		if err := r.Create(ctx, desired); err != nil {
+			return err
+		}
+		pods.memoryUnlimited = pods.memoryUnlimited || !hasMemoryLimit(desired)
+		return nil
+	} else if err != nil {
+		return err
 	}
 
+	if err := r.ensureRoleLabel(ctx, instance, &existing, podRole(instance, ordinal)); err != nil {
+		return err
+	}
+	// A deleted Pod is going down even while it still reports Ready.
+	if isPodReady(&existing) && existing.DeletionTimestamp.IsZero() {
+		pods.ready[ordinal] = true
+		if wait := rolloutSettleTime - readyFor(&existing); wait > 0 {
+			pods.settleWait = max(pods.settleWait, wait)
+		} else {
+			pods.settled++
+		}
+	}
+	if claimName != "" && isOutdated(&existing, desired) {
+		pods.outdated = append(pods.outdated, ordinal)
+	}
+	pods.memoryUnlimited = pods.memoryUnlimited || !hasMemoryLimit(&existing)
+	return nil
+}
+
+// reconcileStandalone finishes the reconcile of an instance outside a
+// RedisCluster once its Pods exist: it fails over, rolls out and switches
+// over the primary, points the replicas at it and reports the state.
+func (r *RedisInstanceReconciler) reconcileStandalone(ctx context.Context, instance *redisv1.RedisInstance,
+	saved *redisv1.RedisInstanceStatus, pods podsState) (ctrl.Result, error) {
 	// Before the rollout and the switchover: both need a primary that works.
-	retrySafeStart, err := r.reconcileSafeStart(ctx, &instance)
+	retryFailover, err := r.reconcileFailures(ctx, instance, pods.ready)
 	if err != nil {
-		return ctrl.Result{}, err
-	}
-	retryFailover, err := r.reconcileFailover(ctx, &instance)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-	retryFailover = soonest(retryFailover, retrySafeStart)
-	endVolumeOperations(ctx, &instance, ready)
-	if err := r.reconcileVolumeFailures(ctx, &instance, ready); err != nil {
-		return ctrl.Result{}, err
-	}
-	if err := r.reconcileCordon(ctx, &instance); err != nil {
 		return ctrl.Result{}, err
 	}
 
 	// Before the switchover: the update of the primary starts one.
-	retryRollout, err := r.reconcileRollout(ctx, &instance, outdated, healthy)
-	if len(outdated) > 0 && !healthy && settleWait > 0 {
-		retryRollout = soonest(retryRollout, settleWait)
+	retryRollout, rolloutErr := r.reconcileRollout(ctx, instance, pods.outdated, pods.healthy)
+	if len(pods.outdated) > 0 && !pods.healthy && pods.settleWait > 0 {
+		retryRollout = soonest(retryRollout, pods.settleWait)
 	}
-	endScaling(ctx, &instance, readyCount)
+	endScaling(ctx, instance, pods.readyCount())
 	// Written now, as a waiting switchover returns early below.
-	meta.SetStatusCondition(&instance.Status.Conditions, readyCondition(&instance, readyCount, len(outdated)))
-	if !equality.Semantic.DeepEqual(oldStatus, &instance.Status) {
-		if err := r.Status().Update(ctx, &instance); err != nil {
-			return ctrl.Result{}, err
-		}
-		oldStatus = instance.Status.DeepCopy()
-	}
-	if err != nil {
+	meta.SetStatusCondition(&instance.Status.Conditions, readyCondition(instance, pods.readyCount(), len(pods.outdated)))
+	if err := r.saveStatus(ctx, instance, saved); err != nil {
 		return ctrl.Result{}, err
 	}
-	// Before the primary is read: a completed switchover changes it, and the
-	// replication loop below then demotes the old primary.
-	if result, err := r.reconcileSwitchover(ctx, &instance); err != nil || !result.IsZero() {
+	if rolloutErr != nil {
+		return ctrl.Result{}, rolloutErr
+	}
+	// Before the primary is read: a completed switchover changes it, and
+	// reconcileReplication then demotes the old primary.
+	if result, err := r.reconcileSwitchover(ctx, instance); err != nil || !result.IsZero() {
 		return result, err
 	}
-	primary := primaryOrdinal(&instance)
 	var primaryPod corev1.Pod
 	if err := r.Get(ctx, types.NamespacedName{
-		Name:      instancePodName(&instance, primary),
+		Name:      instancePodName(instance, primaryOrdinal(instance)),
 		Namespace: instance.Namespace,
 	}, &primaryPod); err != nil {
 		// A primary that is gone may still need a failover.
 		return ctrl.Result{RequeueAfter: retryFailover}, client.IgnoreNotFound(err)
 	}
-
 	if primaryPod.Status.PodIP == "" {
 		return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
 	}
 
-	primaryHost := podFQDN(&instance, primary)
-	replicationPending := false
+	pending := r.reconcileReplication(ctx, instance)
+	pending = r.reconcileConfig(ctx, instance) || pending
+	pending = r.reconcileACLApplied(ctx, instance) || pending
+
+	r.setMemoryLimitedCondition(instance, pods.memoryUnlimited)
+	instance.Status.ReadyInstances = pods.readyCount()
+	instance.Status.Phase = fmt.Sprintf("%d/%d ready", pods.readyCount(), instance.Spec.Instances)
+	instance.Status.CurrentPrimary = primaryPod.Name
+	if err := r.saveStatus(ctx, instance, saved); err != nil {
+		return ctrl.Result{}, err
+	}
+	if pending {
+		return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
+	}
+	return ctrl.Result{RequeueAfter: soonest(retryRollout, retryFailover)}, nil
+}
+
+// reconcileFailures handles a primary that failed or never started safely,
+// failing volumes and cordoned nodes. It returns when to look again.
+func (r *RedisInstanceReconciler) reconcileFailures(ctx context.Context, instance *redisv1.RedisInstance,
+	ready map[int32]bool) (time.Duration, error) {
+	retrySafeStart, err := r.reconcileSafeStart(ctx, instance)
+	if err != nil {
+		return 0, err
+	}
+	retryFailover, err := r.reconcileFailover(ctx, instance)
+	if err != nil {
+		return 0, err
+	}
+	endVolumeOperations(ctx, instance, ready)
+	if err := r.reconcileVolumeFailures(ctx, instance, ready); err != nil {
+		return 0, err
+	}
+	if err := r.reconcileCordon(ctx, instance); err != nil {
+		return 0, err
+	}
+	return soonest(retryFailover, retrySafeStart), nil
+}
+
+// reconcileReplication points every running replica at the primary. It
+// reports whether a replica could not be reached, to try again soon.
+func (r *RedisInstanceReconciler) reconcileReplication(ctx context.Context, instance *redisv1.RedisInstance) bool {
+	logger := logf.FromContext(ctx)
+	primary := primaryOrdinal(instance)
+	primaryHost := podFQDN(instance, primary)
+	pending := false
 	for ordinal := range instance.Spec.Instances {
 		if ordinal == primary {
 			continue
 		}
-		replicaName := instancePodName(&instance, ordinal)
+		replicaName := instancePodName(instance, ordinal)
 		var replicaPod corev1.Pod
 		if err := r.Get(ctx, types.NamespacedName{Name: replicaName, Namespace: instance.Namespace}, &replicaPod); err != nil {
 			continue
@@ -657,9 +722,9 @@ func (r *RedisInstanceReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 			continue
 		}
 
-		changed, err := r.InstanceManager.ReplicaOf(ctx, podFQDN(&instance, ordinal), instance.Status.PrimaryEpoch, primaryHost)
+		changed, err := r.InstanceManager.ReplicaOf(ctx, podFQDN(instance, ordinal), instance.Status.PrimaryEpoch, primaryHost)
 		if err != nil {
-			replicationPending = true
+			pending = true
 			if isPodReady(&replicaPod) {
 				logger.Error(err, "Failed to configure replication", "pod", replicaName)
 			} else {
@@ -672,25 +737,7 @@ func (r *RedisInstanceReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 			logger.Info("Configured replication", "pod", replicaName, "primary", primaryHost)
 		}
 	}
-
-	configPending := r.reconcileConfig(ctx, &instance)
-	configPending = r.reconcileACLApplied(ctx, &instance) || configPending
-
-	r.setMemoryLimitedCondition(&instance, memoryUnlimited)
-	instance.Status.ReadyInstances = readyCount
-	instance.Status.Phase = fmt.Sprintf("%d/%d ready", readyCount, instance.Spec.Instances)
-	instance.Status.CurrentPrimary = primaryPod.Name
-	if !equality.Semantic.DeepEqual(oldStatus, &instance.Status) {
-		if err := r.Status().Update(ctx, &instance); err != nil {
-			return ctrl.Result{}, err
-		}
-	}
-
-	if replicationPending || configPending {
-		return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
-	}
-
-	return ctrl.Result{RequeueAfter: soonest(retryRollout, retryFailover)}, nil
+	return pending
 }
 
 // soonest returns the shortest of the positive durations, or 0 for none.

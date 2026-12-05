@@ -8,7 +8,6 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -199,35 +198,32 @@ func (r *RedisInstanceReconciler) reconcileShardScaleDown(ctx context.Context, i
 // ponytail: no switchover off a cordoned node; add it with CLUSTER FAILOVER
 // like the rolling update.
 func (r *RedisInstanceReconciler) reconcileShard(ctx context.Context, instance *redisv1.RedisInstance,
-	oldStatus *redisv1.RedisInstanceStatus, readyCount int32, ready map[int32]bool, outdated []int32,
-	healthy, memoryUnlimited bool) (ctrl.Result, error) {
+	saved *redisv1.RedisInstanceStatus, pods podsState) (ctrl.Result, error) {
 	r.finishClusterFailover(ctx, instance)
-	endScaling(ctx, instance, readyCount)
+	endScaling(ctx, instance, pods.readyCount())
 	if err := r.reconcileShardSwitchover(ctx, instance); err != nil {
 		return ctrl.Result{}, err
 	}
 	if err := r.reconcileShardScaleDown(ctx, instance); err != nil {
 		return ctrl.Result{}, err
 	}
-	if err := r.reconcileVolumeFailures(ctx, instance, ready); err != nil {
+	if err := r.reconcileVolumeFailures(ctx, instance, pods.ready); err != nil {
 		return ctrl.Result{}, err
 	}
-	if _, err := r.reconcileRollout(ctx, instance, outdated, healthy); err != nil {
+	if _, err := r.reconcileRollout(ctx, instance, pods.outdated, pods.healthy); err != nil {
 		return ctrl.Result{}, err
 	}
 	pending := r.reconcileConfig(ctx, instance)
 	pending = r.reconcileACLApplied(ctx, instance) || pending
 
-	r.setMemoryLimitedCondition(instance, memoryUnlimited)
-	meta.SetStatusCondition(&instance.Status.Conditions, readyCondition(instance, readyCount, len(outdated)))
-	instance.Status.ReadyInstances = readyCount
-	instance.Status.Phase = fmt.Sprintf("%d/%d ready", readyCount, instance.Spec.Instances)
-	if !equality.Semantic.DeepEqual(oldStatus, &instance.Status) {
-		if err := r.Status().Update(ctx, instance); err != nil {
-			return ctrl.Result{}, err
-		}
+	r.setMemoryLimitedCondition(instance, pods.memoryUnlimited)
+	meta.SetStatusCondition(&instance.Status.Conditions, readyCondition(instance, pods.readyCount(), len(pods.outdated)))
+	instance.Status.ReadyInstances = pods.readyCount()
+	instance.Status.Phase = fmt.Sprintf("%d/%d ready", pods.readyCount(), instance.Spec.Instances)
+	if err := r.saveStatus(ctx, instance, saved); err != nil {
+		return ctrl.Result{}, err
 	}
-	if pending || len(outdated) > 0 || instance.Status.TargetPrimary != "" {
+	if pending || len(pods.outdated) > 0 || instance.Status.TargetPrimary != "" {
 		return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
 	}
 	// Redis Cluster fails over on its own, without an event of Kubernetes.
