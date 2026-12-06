@@ -68,7 +68,7 @@ func (r *RedisInstanceReconciler) reconcileSafeStart(ctx context.Context, instan
 // replicas tell nothing then; only the size and the origin of the dataset do.
 func safeStartRejection(primary imapi.InstanceStatus, replicas []candidate, persistence redisv1.Persistence) string {
 	if len(replicas) == 0 {
-		return "" // nothing better to promote
+		return ""
 	}
 	continues, replicaKeys := true, int64(0)
 	for _, r := range replicas {

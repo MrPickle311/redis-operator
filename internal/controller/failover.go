@@ -41,7 +41,7 @@ const noCandidateRetry = 5 * time.Second
 // reconcile continues from status.targetPrimary.
 func (r *RedisInstanceReconciler) reconcileFailover(ctx context.Context, instance *redisv1.RedisInstance) (time.Duration, error) {
 	if instance.Status.CurrentPrimary == "" {
-		return 0, nil // no primary yet
+		return 0, nil
 	}
 	if meta.IsStatusConditionTrue(instance.Status.Conditions, redisv1.ConditionFailover) {
 		return 0, r.continueFailover(ctx, instance)

@@ -173,7 +173,7 @@ func (r *RedisClusterReconciler) moveSlot(ctx context.Context, cluster *redisv1.
 func (r *RedisClusterReconciler) removeDrainedShards(ctx context.Context, cluster *redisv1.RedisCluster,
 	t topology, total int32) error {
 	if total == cluster.Spec.Shards {
-		return nil // no shard to remove
+		return nil
 	}
 	servedByRemaining := !slices.ContainsFunc(t.owners, func(o int) bool { return o < 0 || t.nodes[o].shard >= cluster.Spec.Shards })
 	if !servedByRemaining || slices.ContainsFunc(t.nodes, hasSlotFlags) {

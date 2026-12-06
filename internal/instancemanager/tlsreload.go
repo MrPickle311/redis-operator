@@ -47,7 +47,7 @@ func watchTLS(ctx context.Context, rdb *redis.Client) {
 		}
 		if err := reloadTLS(ctx, rdb); err != nil {
 			logf.FromContext(ctx).Error(err, "Could not load the new TLS certificate")
-			return // the next poll tries again
+			return
 		}
 		logf.FromContext(ctx).Info("Loaded the new TLS certificate")
 		last = digest
