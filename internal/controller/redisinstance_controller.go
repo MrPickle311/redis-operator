@@ -493,8 +493,23 @@ type podsState struct {
 	healthy bool
 }
 
-func (p podsState) readyCount() int32 {
+func (p *podsState) readyCount() int32 {
 	return int32(len(p.ready))
+}
+
+// countReady records the Pod of the ordinal when it is Ready: in ready, and
+// in settled or settleWait. A deleted Pod is going down even while it still
+// reports Ready.
+func (p *podsState) countReady(ordinal int32, pod *corev1.Pod) {
+	if !isPodReady(pod) || !pod.DeletionTimestamp.IsZero() {
+		return
+	}
+	p.ready[ordinal] = true
+	if wait := rolloutSettleTime - readyFor(pod); wait > 0 {
+		p.settleWait = max(p.settleWait, wait)
+	} else {
+		p.settled++
+	}
 }
 
 // recordPods writes what pods found to the status: the MemoryLimited
@@ -557,15 +572,7 @@ func (r *RedisInstanceReconciler) ensurePod(ctx context.Context, instance *redis
 	if err := r.ensureRoleLabel(ctx, instance, &existing, podRole(instance, ordinal)); err != nil {
 		return err
 	}
-	// A deleted Pod is going down even while it still reports Ready.
-	if isPodReady(&existing) && existing.DeletionTimestamp.IsZero() {
-		pods.ready[ordinal] = true
-		if wait := rolloutSettleTime - readyFor(&existing); wait > 0 {
-			pods.settleWait = max(pods.settleWait, wait)
-		} else {
-			pods.settled++
-		}
-	}
+	pods.countReady(ordinal, &existing)
 	if claimName != "" && isOutdated(&existing, desired) {
 		pods.outdated = append(pods.outdated, ordinal)
 	}
