@@ -189,9 +189,12 @@ func clusterHandlers(mux *http.ServeMux, rdb *redis.Client, guard *epochGuard) {
 		imapi.ClusterImporting: clusterImporting,
 		imapi.ClusterSetNode:   clusterSetNode,
 	}
+	valid := map[imapi.ClusterCommand]func(imapi.ClusterRequest) bool{
+		imapi.ClusterAddSlots: func(req imapi.ClusterRequest) bool { _, _, ok := validSlots(req); return ok },
+	}
 	serve := func(name imapi.ClusterCommand, command func(context.Context, imapi.ClusterRequest) (any, error)) {
 		mux.HandleFunc("POST "+name.Path(), func(w http.ResponseWriter, r *http.Request) {
-			req, ok := decode[imapi.ClusterRequest](w, r, "expected a JSON body", nil)
+			req, ok := decode(w, r, "expected a JSON body, with slots like 0-5460 for addslots", valid[name])
 			if !ok {
 				return
 			}
@@ -238,8 +241,8 @@ func clusterMeet(ctx context.Context, rdb *redis.Client, req imapi.ClusterReques
 // clusterAddSlots makes the node serve req.Slots, unless it already does. A
 // node that serves other slots is refused: moving slots is not this.
 func clusterAddSlots(ctx context.Context, rdb *redis.Client, req imapi.ClusterRequest) (bool, error) {
-	start, end, found := strings.Cut(req.Slots, "-")
-	if !found {
+	first, last, ok := validSlots(req)
+	if !ok {
 		return false, fmt.Errorf("slots must be a range like 0-5460, got %q", req.Slots)
 	}
 	status, err := readClusterStatus(ctx, rdb)
@@ -252,7 +255,13 @@ func clusterAddSlots(ctx context.Context, rdb *redis.Client, req imapi.ClusterRe
 	if len(status.Slots) > 0 {
 		return false, fmt.Errorf("the node already serves the slots %v", status.Slots)
 	}
-	return true, rdb.Do(ctx, "CLUSTER", "ADDSLOTSRANGE", start, end).Err()
+	return true, rdb.Do(ctx, "CLUSTER", "ADDSLOTSRANGE", first, last).Err()
+}
+
+// validSlots parses req.Slots, a range of slots that exist.
+func validSlots(req imapi.ClusterRequest) (first, last int, ok bool) {
+	first, last, ok = slots.ParseRange(req.Slots)
+	return first, last, ok && last < slots.Count
 }
 
 // clusterReplicate makes the node a replica of the master req.NodeID.

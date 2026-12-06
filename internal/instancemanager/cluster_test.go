@@ -98,8 +98,8 @@ func TestClusterCommandsOnRedis(t *testing.T) {
 	if _, err := clusterAddSlots(ctx, a, imapi.ClusterRequest{Slots: "0-100"}); err == nil {
 		t.Error("clusterAddSlots() gave other slots to a node that serves some")
 	}
-	if _, err := clusterAddSlots(ctx, b, imapi.ClusterRequest{Slots: "100"}); err == nil {
-		t.Error("clusterAddSlots() took a slot that is not a range")
+	if _, err := clusterAddSlots(ctx, b, imapi.ClusterRequest{Slots: "100-50"}); err == nil {
+		t.Error("clusterAddSlots() took slots that are not a range")
 	}
 
 	run("clusterMeet", clusterMeet, a, imapi.ClusterRequest{Host: hostB}, true)

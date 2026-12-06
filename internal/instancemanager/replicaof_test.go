@@ -153,7 +153,7 @@ func TestGuardRunsEveryChangeAlone(t *testing.T) {
 	defer guard.mu.Unlock()
 	for path, body := range map[string]string{
 		imapi.PathConfig:             `{"persistence":"aof","maxmemoryPolicy":"noeviction","maxmemoryRatio":50}`,
-		imapi.ClusterAddSlots.Path(): `{}`,
+		imapi.ClusterAddSlots.Path(): `{"slots":"0-10"}`,
 	} {
 		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+path, strings.NewReader(body))
@@ -162,6 +162,32 @@ func TestGuardRunsEveryChangeAlone(t *testing.T) {
 		if err == nil {
 			_ = resp.Body.Close()
 			t.Errorf("POST %s = %d while a command ran, want it to wait", path, resp.StatusCode)
+		}
+	}
+}
+
+// TestAddSlotsRejectsBadSlots checks that slots Redis could never take are a
+// bad request, 400, and not an error of Redis the operator would retry.
+func TestAddSlotsRejectsBadSlots(t *testing.T) {
+	srv := httptest.NewServer(apiHandler(deadRedis(t), &epochGuard{}, &readiness{}))
+	defer srv.Close()
+
+	for body, want := range map[string]int{
+		`{}`:                  http.StatusBadRequest,
+		`{"slots":"a-b"}`:     http.StatusBadRequest,
+		`{"slots":"100-50"}`:  http.StatusBadRequest,
+		`{"slots":"0-16384"}`: http.StatusBadRequest,
+		`{"slots":"-1-5"}`:    http.StatusBadRequest,
+		`{"slots":"0-16383"}`: http.StatusServiceUnavailable, // Redis is down
+		`{"slots":"100"}`:     http.StatusServiceUnavailable,
+	} {
+		resp, err := http.Post(srv.URL+imapi.ClusterAddSlots.Path(), "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Errorf("POST addslots %s = %d, want %d", body, resp.StatusCode, want)
 		}
 	}
 }
