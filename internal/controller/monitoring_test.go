@@ -130,6 +130,32 @@ func TestEndOperation(t *testing.T) {
 	}
 }
 
+// TestEndOperationRepeated checks that a reconcile repeated after a conflict
+// does not log a failover twice: the start is no longer in memory then, so it
+// comes from the condition, and the line also has how long the primary was
+// down.
+func TestEndOperationRepeated(t *testing.T) {
+	instance := &redisv1.RedisInstance{ObjectMeta: metav1.ObjectMeta{Name: "cache", Namespace: "repeat"}}
+	instance.Status.Conditions = []metav1.Condition{
+		{Type: redisv1.ConditionFailover, LastTransitionTime: metav1.NewTime(time.Now().Add(-time.Hour))},
+		{Type: redisv1.ConditionPrimaryAvailable, Status: metav1.ConditionFalse, LastTransitionTime: metav1.NewTime(time.Now().Add(-time.Minute))},
+	}
+	var lines int
+	ctx := logf.IntoContext(context.Background(), funcr.New(func(prefix, args string) { lines++ }, funcr.Options{}))
+
+	startOperation(instance, "cache-1", "the primary is gone")
+	for range 2 {
+		endOperation(instance, opFailover, outcomeCompleted, "cache-1", redisv1.ConditionFailover, "from", "cache-0", "to", "cache-1")(ctx)
+	}
+	if lines != 1 {
+		t.Errorf("logged the failover %d times, want once", lines)
+	}
+	endOperation(instance, opFailover, outcomeCompleted, "cache-0", redisv1.ConditionFailover, "from", "cache-1", "to", "cache-0")(ctx)
+	if lines != 2 {
+		t.Errorf("did not log the next failover, to another Pod")
+	}
+}
+
 func TestVolumeOperation(t *testing.T) {
 	instance := &redisv1.RedisInstance{ObjectMeta: metav1.ObjectMeta{Name: "cache", Namespace: "vol"}}
 	instance.Status.Volumes = []redisv1.VolumeStatus{{Ordinal: 2, ClaimName: "cache-2-data", UID: "old", State: redisv1.VolumeReady}}

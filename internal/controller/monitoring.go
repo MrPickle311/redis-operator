@@ -315,6 +315,7 @@ const (
 // start also tell how long the primary was unavailable.
 func endOperation(instance *redisv1.RedisInstance, kind, outcome, key, conditionType string, values ...any) func(context.Context) {
 	end := time.Now()
+	line := fmt.Sprint(kind, outcome, instance.Status.PrimaryEpoch, values)
 	start := end
 	if v, ok := operationStarts.LoadAndDelete(operationKey(instance, key)); ok && key != "" {
 		start = v.(started).at
@@ -331,9 +332,6 @@ func endOperation(instance *redisv1.RedisInstance, kind, outcome, key, condition
 		values = append(values, "downMs", end.Sub(c.LastTransitionTime.Time).Milliseconds())
 	}
 	return func(ctx context.Context) {
-		// The same line again within seconds is the same operation, from a
-		// reconcile repeated after a conflict; times differ, so leave them out.
-		line := fmt.Sprint(kind, outcome, values[:len(values)-6])
 		if last, ok := lastLogged.Swap(operationKey(instance, ""), logged{line, end}); ok &&
 			last.(logged).line == line && end.Sub(last.(logged).at) < 10*time.Second {
 			return
