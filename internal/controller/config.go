@@ -49,18 +49,25 @@ func (r *RedisInstanceReconciler) reconcileConfig(ctx context.Context, instance 
 	if answered {
 		wasRejected := meta.IsStatusConditionFalse(instance.Status.Conditions, redisv1.ConditionParametersApplied)
 		r.setParametersCondition(instance, rejected)
-		// A row of the operations for a change Redis took, or a refusal that is new.
-		if len(rejected) > 0 && (len(changed) > 0 || !wasRejected) {
-			c := meta.FindStatusCondition(instance.Status.Conditions, redisv1.ConditionParametersApplied)
-			endOperation(instance, opConfiguration, outcomeRejected, "", "", "to", strings.Join(changed, ","), "reason", c.Message)(ctx)
-		} else if len(changed) > 0 {
-			endOperation(instance, opConfiguration, outcomeApplied, "", "", "to", strings.Join(changed, ","),
-				"reason", "CONFIG SET of spec.redis on the Pods")(ctx)
-		} else if wasRejected && len(rejected) == 0 {
-			endOperation(instance, opConfiguration, outcomeApplied, "", "", "reason", "the refused options are gone")(ctx)
-		}
+		logConfiguration(ctx, instance, changed, len(rejected) > 0, wasRejected)
 	}
 	return pending
+}
+
+// logConfiguration logs a row of the operations for a change Redis took on
+// the Pods changed, or for a refusal that is new or gone.
+func logConfiguration(ctx context.Context, instance *redisv1.RedisInstance, changed []string, rejected, wasRejected bool) {
+	to := strings.Join(changed, ",")
+	switch {
+	case rejected && (len(changed) > 0 || !wasRejected):
+		c := meta.FindStatusCondition(instance.Status.Conditions, redisv1.ConditionParametersApplied)
+		endOperation(instance, opConfiguration, outcomeRejected, "", "", "to", to, "reason", c.Message)(ctx)
+	case len(changed) > 0:
+		endOperation(instance, opConfiguration, outcomeApplied, "", "", "to", to,
+			"reason", "CONFIG SET of spec.redis on the Pods")(ctx)
+	case wasRejected && !rejected:
+		endOperation(instance, opConfiguration, outcomeApplied, "", "", "reason", "the refused options are gone")(ctx)
+	}
 }
 
 // setParametersCondition sets ParametersApplied. Turning False also emits a
