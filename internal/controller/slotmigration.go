@@ -55,24 +55,8 @@ func (r *RedisClusterReconciler) moveSlots(ctx context.Context, cluster *redisv1
 	t topology, total int32) topology {
 	deadline := time.Now().Add(reshardBudget)
 	for {
-		plan := planSlots(t, cluster.Spec.Shards)
-		if plan.balanced() {
-			cluster.Status.SlotMigration = nil
-			setMigrating(cluster, metav1.ConditionFalse, reasonBalanced, "Every shard serves its share of the slots")
-			return t
-		}
-		// The count stays as it was while a node does not answer.
-		if plan.toMove > 0 {
-			cluster.Status.SlotMigration = &redisv1.SlotMigration{SlotsToMove: int32(plan.toMove)}
-		}
-		if plan.wait == "" && !r.shardsIdle(ctx, cluster, total) {
-			plan.wait = "every instance of every shard to be Ready, without a master moving"
-		}
-		if plan.wait != "" {
-			setWaiting(cluster, plan.wait)
-			return t
-		}
-		if time.Now().After(deadline) {
+		plan, ok := r.nextMove(ctx, cluster, t, total)
+		if !ok || time.Now().After(deadline) {
 			return t
 		}
 		move := plan.move
@@ -89,6 +73,30 @@ func (r *RedisClusterReconciler) moveSlots(ctx context.Context, cluster *redisv1
 		}
 		t = newTopology(r.refreshAfterMove(ctx, cluster, t.nodes, move), t.assigned)
 	}
+}
+
+// nextMove plans the next slot to move. It returns false, and records why in
+// the status, when the slots are balanced or a move has to wait.
+func (r *RedisClusterReconciler) nextMove(ctx context.Context, cluster *redisv1.RedisCluster,
+	t topology, total int32) (slotPlan, bool) {
+	plan := planSlots(t, cluster.Spec.Shards)
+	if plan.balanced() {
+		cluster.Status.SlotMigration = nil
+		setMigrating(cluster, metav1.ConditionFalse, reasonBalanced, "Every shard serves its share of the slots")
+		return plan, false
+	}
+	// The count stays as it was while a node does not answer.
+	if plan.toMove > 0 {
+		cluster.Status.SlotMigration = &redisv1.SlotMigration{SlotsToMove: int32(plan.toMove)}
+	}
+	if plan.wait == "" && !r.shardsIdle(ctx, cluster, total) {
+		plan.wait = "every instance of every shard to be Ready, without a master moving"
+	}
+	if plan.wait != "" {
+		setWaiting(cluster, plan.wait)
+		return plan, false
+	}
+	return plan, true
 }
 
 // recordMoveError records why a move stopped: a key both masters have blocks
