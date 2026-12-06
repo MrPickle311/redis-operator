@@ -193,7 +193,7 @@ func collectCluster(gauge gaugeFunc, cl *redisv1.RedisCluster) {
 	ns, name := cl.Namespace, cl.Name
 	for _, s := range cl.Status.Shards {
 		shard := strings.TrimPrefix(s.Name, name+"-")
-		gauge(shardSlotsDesc, float64(slots.Len(strings.Split(s.Slots, ","))), ns, name, shard)
+		gauge(shardSlotsDesc, float64(slots.Len(slots.Split(s.Slots))), ns, name, shard)
 		if s.Primary != "" {
 			gauge(shardPrimaryDesc, 1, ns, name, shard, s.Primary)
 		}
@@ -221,7 +221,7 @@ func slotBlockShards(shards []redisv1.ShardStatus, cluster string) []int {
 		if err != nil {
 			continue
 		}
-		for slot := range slots.All(strings.Split(s.Slots, ",")) {
+		for slot := range slots.All(slots.Split(s.Slots)) {
 			block := slot / slotBlockSize
 			if counts[block] == nil {
 				counts[block] = map[int]int{}

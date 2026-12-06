@@ -2,7 +2,6 @@ package controller
 
 import (
 	"fmt"
-	"strings"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -33,7 +32,7 @@ func setShardStatuses(cluster *redisv1.RedisCluster, t topology, total int32) []
 	for shard := range total {
 		status := redisv1.ShardStatus{Name: shardName(cluster, shard), Slots: previous[shardName(cluster, shard)]}
 		if master := t.master(shard); master != nil {
-			status.Primary, status.Slots = master.pod, strings.Join(master.status.Slots, ",")
+			status.Primary, status.Slots = master.pod, slots.Join(master.status.Slots)
 			served = append(served, master.status.Slots...)
 			if cluster.Status.ClusterState == "" {
 				cluster.Status.ClusterState = master.status.State

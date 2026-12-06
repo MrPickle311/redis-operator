@@ -2,8 +2,6 @@ package instancemanager
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -196,23 +194,14 @@ func clusterHandlers(mux *http.ServeMux, rdb *redis.Client) {
 	var mu sync.Mutex
 	serve := func(name imapi.ClusterCommand, command func(context.Context, imapi.ClusterRequest) (any, error)) {
 		mux.HandleFunc("POST "+name.Path(), func(w http.ResponseWriter, r *http.Request) {
-			var req imapi.ClusterRequest
-			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-				http.Error(w, "expected a JSON body", http.StatusBadRequest)
+			req, ok := decode[imapi.ClusterRequest](w, r, "expected a JSON body", nil)
+			if !ok {
 				return
 			}
 			mu.Lock()
 			defer mu.Unlock()
 			response, err := command(r.Context(), req)
-			if errors.Is(err, imapi.ErrBusyKey) {
-				http.Error(w, err.Error(), http.StatusConflict)
-				return
-			}
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusServiceUnavailable)
-				return
-			}
-			writeJSON(w, response)
+			writeResult(w, response, err)
 		})
 	}
 	for name, command := range commands {

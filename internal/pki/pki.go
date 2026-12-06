@@ -7,6 +7,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
@@ -20,6 +21,23 @@ import (
 type KeyPair struct {
 	CertPEM []byte
 	KeyPEM  []byte
+}
+
+// TLSCertificate returns the pair for a tls.Config, e.g. from its
+// GetCertificate.
+func (k KeyPair) TLSCertificate() (*tls.Certificate, error) {
+	pair, err := tls.X509KeyPair(k.CertPEM, k.KeyPEM)
+	return &pair, err
+}
+
+// CertPool returns a pool of the CA certificates in caPEM, or an error when
+// it holds none.
+func CertPool(caPEM []byte) (*x509.CertPool, error) {
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(caPEM) {
+		return nil, errors.New("no CA certificate in the PEM")
+	}
+	return pool, nil
 }
 
 // NewCA creates a self-signed certificate authority.
@@ -89,9 +107,9 @@ func Verify(certPEM, rootsPEM []byte, dnsName string, usage x509.ExtKeyUsage) er
 	if err != nil {
 		return err
 	}
-	roots := x509.NewCertPool()
-	if !roots.AppendCertsFromPEM(rootsPEM) {
-		return errors.New("no CA certificate in the CA bundle")
+	roots, err := CertPool(rootsPEM)
+	if err != nil {
+		return err
 	}
 	_, err = cert.Verify(x509.VerifyOptions{Roots: roots, DNSName: dnsName, KeyUsages: []x509.ExtKeyUsage{usage}})
 	return err

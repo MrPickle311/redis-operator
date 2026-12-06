@@ -23,6 +23,23 @@ func ParseRange(r string) (first, last int, ok bool) {
 	return first, last, err1 == nil && err2 == nil && first >= 0 && last >= first
 }
 
+// FormatRange returns the range from first to last, "0-5460". A single slot
+// is "12000-12000" too, which the Instance Manager of every version takes.
+func FormatRange(first, last int) string {
+	return strconv.Itoa(first) + "-" + strconv.Itoa(last)
+}
+
+// Join returns ranges as one comma-separated list, as a RedisCluster reports
+// the slots of a shard; Split reads it back.
+func Join(ranges []string) string {
+	return strings.Join(ranges, ",")
+}
+
+// Split returns the ranges of a list from Join.
+func Split(list string) []string {
+	return strings.Split(list, ",")
+}
+
 // All yields every slot of ranges, skipping a range it cannot parse.
 func All(ranges []string) iter.Seq[int] {
 	return func(yield func(int) bool) {

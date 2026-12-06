@@ -59,3 +59,12 @@ func TestShareCoversEverySlotOnce(t *testing.T) {
 		t.Errorf("Share(1, 3) = %d, %d, want 5461, 10922", first, end)
 	}
 }
+
+func TestFormatAndJoinRoundTrip(t *testing.T) {
+	if first, last, ok := ParseRange(FormatRange(0, 5460)); !ok || first != 0 || last != 5460 {
+		t.Errorf("ParseRange(FormatRange(0, 5460)) = %d, %d, %v", first, last, ok)
+	}
+	if ranges := []string{"0-5460", "12000"}; !slices.Equal(Split(Join(ranges)), ranges) {
+		t.Errorf("Split(Join(%v)) = %v", ranges, Split(Join(ranges)))
+	}
+}

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -34,9 +33,9 @@ type Client struct {
 // New returns a client that trusts only Instance Managers with a certificate
 // from ca and authenticates as the operator with a certificate from it.
 func New(ca pki.KeyPair) (*Client, error) {
-	roots := x509.NewCertPool()
-	if !roots.AppendCertsFromPEM(ca.CertPEM) {
-		return nil, errors.New("no CA certificate found")
+	roots, err := pki.CertPool(ca.CertPEM)
+	if err != nil {
+		return nil, err
 	}
 
 	transport := &http.Transport{TLSClientConfig: &tls.Config{
@@ -49,8 +48,7 @@ func New(ca pki.KeyPair) (*Client, error) {
 			if err != nil {
 				return nil, err
 			}
-			pair, err := tls.X509KeyPair(cert.CertPEM, cert.KeyPEM)
-			return &pair, err
+			return cert.TLSCertificate()
 		},
 	}}
 
@@ -71,25 +69,20 @@ func (c *Client) Status(ctx context.Context, host string) (imapi.InstanceStatus,
 // true when the replication target had to change. The Instance Manager rejects
 // the command when it has already accepted a higher epoch.
 func (c *Client) ReplicaOf(ctx context.Context, host string, epoch int64, primaryHost string) (bool, error) {
-	var resp imapi.CommandResponse
-	req := imapi.ReplicaOfRequest{Epoch: epoch, PrimaryHost: primaryHost}
-	err := c.do(ctx, http.MethodPost, host, imapi.PathReplicaOf, req, &resp)
-	return resp.Changed, err
+	return c.command(ctx, host, imapi.PathReplicaOf, imapi.ReplicaOfRequest{Epoch: epoch, PrimaryHost: primaryHost})
 }
 
 // Fence makes the instance at host hold back writes until it is promoted or
 // made a replica of another instance.
 func (c *Client) Fence(ctx context.Context, host string, epoch int64) error {
-	var resp imapi.CommandResponse
-	return c.do(ctx, http.MethodPost, host, imapi.PathFence, imapi.EpochRequest{Epoch: epoch}, &resp)
+	_, err := c.command(ctx, host, imapi.PathFence, imapi.EpochRequest{Epoch: epoch})
+	return err
 }
 
 // Promote makes the instance at host a primary that accepts writes. It returns
 // true when the instance was a replica before.
 func (c *Client) Promote(ctx context.Context, host string, epoch int64) (bool, error) {
-	var resp imapi.CommandResponse
-	err := c.do(ctx, http.MethodPost, host, imapi.PathPromote, imapi.EpochRequest{Epoch: epoch}, &resp)
-	return resp.Changed, err
+	return c.command(ctx, host, imapi.PathPromote, imapi.EpochRequest{Epoch: epoch})
 }
 
 // Config makes the running Redis at host match req. Options Redis refuses
@@ -104,8 +97,13 @@ func (c *Client) Config(ctx context.Context, host string, req imapi.ConfigReques
 // host: meet, addslots, replicate, failover, forget, importing or setnode.
 // It returns true when the command changed the node.
 func (c *Client) Cluster(ctx context.Context, host string, command imapi.ClusterCommand, req imapi.ClusterRequest) (bool, error) {
+	return c.command(ctx, host, command.Path(), req)
+}
+
+// command posts body to path and returns whether the command changed Redis.
+func (c *Client) command(ctx context.Context, host, path string, body any) (bool, error) {
 	var resp imapi.CommandResponse
-	err := c.do(ctx, http.MethodPost, host, command.Path(), req, &resp)
+	err := c.do(ctx, http.MethodPost, host, path, body, &resp)
 	return resp.Changed, err
 }
 

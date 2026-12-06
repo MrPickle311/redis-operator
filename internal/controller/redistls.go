@@ -247,7 +247,7 @@ func (r *RedisInstanceReconciler) clientCA(ctx context.Context, instance *redisv
 	if err != nil {
 		return nil, "", err
 	}
-	if !x509.NewCertPool().AppendCertsFromPEM(secret.Data[ref.Key]) {
+	if _, err := pki.CertPool(secret.Data[ref.Key]); err != nil {
 		return nil, fmt.Sprintf("Secret %s has no CA certificate in %s", ref.Name, ref.Key), nil
 	}
 	return secret.Data[ref.Key], "", nil

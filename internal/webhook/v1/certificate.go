@@ -34,8 +34,7 @@ func ServeWithCA(ca pki.KeyPair, namespace string) func(*tls.Config) {
 			if err != nil {
 				return nil, err
 			}
-			pair, err := tls.X509KeyPair(cert.CertPEM, cert.KeyPEM)
-			return &pair, err
+			return cert.TLSCertificate()
 		}
 	}
 }

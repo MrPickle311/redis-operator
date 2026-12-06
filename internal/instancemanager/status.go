@@ -3,7 +3,6 @@ package instancemanager
 import (
 	"context"
 	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,6 +19,7 @@ import (
 
 	redisv1 "github.com/MrPickle311/redis-operator/api/v1"
 	"github.com/MrPickle311/redis-operator/internal/imapi"
+	"github.com/MrPickle311/redis-operator/internal/pki"
 )
 
 // apiHandler serves the API of the Instance Manager. guard runs its commands
@@ -29,24 +29,21 @@ func apiHandler(rdb *redis.Client, guard *epochGuard, ready *readiness) http.Han
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+imapi.PathStatus, func(w http.ResponseWriter, r *http.Request) {
 		status, err := readStatus(r.Context(), rdb)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusServiceUnavailable)
-			return
+		if err == nil {
+			status.AwaitingApproval = status.Role == imapi.RoleMaster && !ready.approved.Load()
+			if acl := ready.acl.Load(); acl != nil {
+				status.ACLDigest, status.ACLRejected = acl.Digest, acl.Rejected
+			}
 		}
-		status.AwaitingApproval = status.Role == imapi.RoleMaster && !ready.approved.Load()
-		if acl := ready.acl.Load(); acl != nil {
-			status.ACLDigest, status.ACLRejected = acl.Digest, acl.Rejected
-		}
-		writeJSON(w, status)
+		writeResult(w, status, err)
 	})
 
 	mux.HandleFunc("POST "+imapi.PathReplicaOf, func(w http.ResponseWriter, r *http.Request) {
-		var req imapi.ReplicaOfRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Epoch < 1 || req.PrimaryHost == "" {
-			http.Error(w, "expected a JSON body with epoch >= 1 and primaryHost", http.StatusBadRequest)
-			return
+		req, ok := decode(w, r, "expected a JSON body with epoch >= 1 and primaryHost",
+			func(req imapi.ReplicaOfRequest) bool { return req.Epoch >= 1 && req.PrimaryHost != "" })
+		if ok {
+			runCommand(w, guard, req.Epoch, func() (bool, error) { return replicaOf(r.Context(), rdb, req.PrimaryHost) })
 		}
-		runCommand(w, guard, req.Epoch, func() (bool, error) { return replicaOf(r.Context(), rdb, req.PrimaryHost) })
 	})
 	mux.HandleFunc("POST "+imapi.PathFence, func(w http.ResponseWriter, r *http.Request) {
 		if epoch, ok := decodeEpoch(w, r); ok {
@@ -68,39 +65,42 @@ func apiHandler(rdb *redis.Client, guard *epochGuard, ready *readiness) http.Han
 	// No epoch: the configuration does not depend on which Pod is the primary.
 	var configMu sync.Mutex
 	mux.HandleFunc("POST "+imapi.PathConfig, func(w http.ResponseWriter, r *http.Request) {
-		var req imapi.ConfigRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.MaxmemoryPolicy == "" || req.MaxmemoryRatio < 1 ||
-			!slices.Contains([]redisv1.Persistence{redisv1.PersistenceAOF, redisv1.PersistenceRDB, redisv1.PersistenceNone}, req.Persistence) {
-			http.Error(w, "expected a JSON body with persistence, maxmemoryPolicy and maxmemoryRatio", http.StatusBadRequest)
+		req, ok := decode(w, r, "expected a JSON body with persistence, maxmemoryPolicy and maxmemoryRatio",
+			func(req imapi.ConfigRequest) bool {
+				return req.MaxmemoryPolicy != "" && req.MaxmemoryRatio >= 1 && slices.Contains(
+					[]redisv1.Persistence{redisv1.PersistenceAOF, redisv1.PersistenceRDB, redisv1.PersistenceNone}, req.Persistence)
+			})
+		if !ok {
 			return
 		}
 		configMu.Lock()
 		defer configMu.Unlock()
+		var resp imapi.ConfigResponse
 		limit, err := memoryLimit(cgroupMemoryMax)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusServiceUnavailable)
-			return
+		if err == nil {
+			resp, err = applyConfig(r.Context(), rdb, req, limit, aofDir)
 		}
-		resp, err := applyConfig(r.Context(), rdb, req, limit, aofDir)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusServiceUnavailable)
-			return
-		}
-		writeJSON(w, resp)
+		writeResult(w, resp, err)
 	})
 	clusterHandlers(mux, rdb)
 	return mux
 }
 
-// decodeEpoch reads an EpochRequest. It answers 400 and returns false when
-// the body is not one.
-func decodeEpoch(w http.ResponseWriter, r *http.Request) (int64, bool) {
-	var req imapi.EpochRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Epoch < 1 {
-		http.Error(w, "expected a JSON body with epoch >= 1", http.StatusBadRequest)
-		return 0, false
+// decode reads the JSON body of r as a T. It answers 400 with message and
+// returns false when the body is not one, or when valid rejects it.
+func decode[T any](w http.ResponseWriter, r *http.Request, message string, valid func(T) bool) (T, bool) {
+	var req T
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || valid != nil && !valid(req) {
+		http.Error(w, message, http.StatusBadRequest)
+		return req, false
 	}
-	return req.Epoch, true
+	return req, true
+}
+
+// decodeEpoch reads an EpochRequest, see decode.
+func decodeEpoch(w http.ResponseWriter, r *http.Request) (int64, bool) {
+	req, ok := decode(w, r, "expected a JSON body with epoch >= 1", func(req imapi.EpochRequest) bool { return req.Epoch >= 1 })
+	return req.Epoch, ok
 }
 
 // runCommand runs command under the epoch guard and writes the outcome:
@@ -111,13 +111,21 @@ func runCommand(w http.ResponseWriter, guard *epochGuard, epoch int64, command f
 		resp.Changed, err = command()
 		return err
 	})
+	writeResult(w, resp, err)
+}
+
+// writeResult writes v as the answer, or err: 409 Conflict for a stale epoch
+// or, from /cluster/migrate, a busy key; 503 when Redis fails. A command
+// returns only one of the two conflicts, so the operator tells them apart by
+// the path.
+func writeResult(w http.ResponseWriter, v any, err error) {
 	switch {
-	case errors.Is(err, errStaleEpoch):
+	case errors.Is(err, errStaleEpoch), errors.Is(err, imapi.ErrBusyKey):
 		http.Error(w, err.Error(), http.StatusConflict)
 	case err != nil:
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
 	default:
-		writeJSON(w, resp)
+		writeJSON(w, v)
 	}
 }
 
@@ -199,9 +207,9 @@ func loadServerTLSConfig(dir string) (*tls.Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	clientCAs := x509.NewCertPool()
-	if !clientCAs.AppendCertsFromPEM(caPEM) {
-		return nil, errors.New("no CA certificate found in ca.crt")
+	clientCAs, err := pki.CertPool(caPEM)
+	if err != nil {
+		return nil, err
 	}
 
 	return &tls.Config{

@@ -1,7 +1,6 @@
 package controller
 
 import (
-	"fmt"
 	"slices"
 
 	"github.com/MrPickle311/redis-operator/internal/imapi"
@@ -18,7 +17,7 @@ type clusterAction struct {
 // slotRange returns the slots of shard: an equal part of all of them, see slots.Share.
 func slotRange(shard, shards int32) string {
 	first, end := slots.Share(shard, shards)
-	return fmt.Sprintf("%d-%d", first, end-1)
+	return slots.FormatRange(first, end-1)
 }
 
 // planCluster returns the next commands that build the cluster from t,
