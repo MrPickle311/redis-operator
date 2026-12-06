@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strconv"
@@ -231,14 +232,21 @@ func slotBlockShards(shards []redisv1.ShardStatus, cluster string) []int {
 	}
 	owners := make([]int, len(counts))
 	for block, byShard := range counts {
-		owners[block] = -1
-		for shard, n := range byShard {
-			if owners[block] < 0 || n > byShard[owners[block]] || n == byShard[owners[block]] && shard < owners[block] {
-				owners[block] = shard
-			}
-		}
+		owners[block] = mostSlots(byShard)
 	}
 	return owners
+}
+
+// mostSlots returns the shard with the most slots, the lowest on a tie, or -1
+// when there is none.
+func mostSlots(byShard map[int]int) int {
+	best := -1
+	for _, shard := range slices.Sorted(maps.Keys(byShard)) {
+		if best < 0 || byShard[shard] > byShard[best] {
+			best = shard
+		}
+	}
+	return best
 }
 
 func boolValue(b bool) float64 {
