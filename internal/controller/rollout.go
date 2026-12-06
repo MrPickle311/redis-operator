@@ -116,16 +116,14 @@ func (r *RedisInstanceReconciler) updatePrimary(ctx context.Context, instance *r
 	if reason := r.switchoverRejection(ctx, instance, targetName); reason != "" {
 		return 0, nil // e.g. no primary recorded yet; the next reconcile tries again
 	}
-	r.Recorder.Eventf(instance, nil, corev1.EventTypeNormal, "RollingUpdate", "Switchover",
-		"Switching over to %s to update the primary", targetName)
+	eventRollingUpdateSwitchover.emit(r.Recorder, instance, "Switching over to %s to update the primary", targetName)
 	return 0, r.startSwitchover(ctx, instance, targetName, "rolling update: the primary is outdated")
 }
 
 // replacePod deletes the Pod of ordinal. The next reconcile creates it again
 // from the current spec, on the same volume.
 func (r *RedisInstanceReconciler) replacePod(ctx context.Context, instance *redisv1.RedisInstance, ordinal int32) error {
-	r.Recorder.Eventf(instance, nil, corev1.EventTypeNormal, "RollingUpdate", "DeletePod",
-		"Replacing outdated Pod %s", instancePodName(instance, ordinal))
+	eventRollingUpdateDeletePod.emit(r.Recorder, instance, "Replacing outdated Pod %s", instancePodName(instance, ordinal))
 	return r.deletePod(ctx, instance, ordinal)
 }
 

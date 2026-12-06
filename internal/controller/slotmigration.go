@@ -76,7 +76,7 @@ func (r *RedisClusterReconciler) moveSlots(ctx context.Context, cluster *redisv1
 			return t
 		}
 		move := plan.move
-		setMigrating(cluster, metav1.ConditionTrue, "Moving",
+		setMigrating(cluster, metav1.ConditionTrue, reasonMoving,
 			fmt.Sprintf("Moving slot %d from %s to %s; %d slots to move", move.slot, move.from.pod, move.to.pod, plan.toMove))
 
 		done, err := r.moveSlot(ctx, cluster, move, deadline)

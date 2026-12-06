@@ -162,11 +162,12 @@ func (r *RedisClusterReconciler) recordMigratingEvent(cluster *redisv1.RedisClus
 	if now == nil || (before == nil && now.Reason == reasonBalanced) || (before != nil && before.Reason == now.Reason) {
 		return
 	}
-	eventType := corev1.EventTypeNormal
+	// One per reason of Migrating: ReshardingMoving, ReshardingBlocked, ...
+	e := event{corev1.EventTypeNormal, "Resharding" + now.Reason, "Reshard"}
 	if now.Reason == reasonBlocked {
-		eventType = corev1.EventTypeWarning
+		e.eventType = corev1.EventTypeWarning
 	}
-	r.Recorder.Eventf(cluster, nil, eventType, "Resharding"+now.Reason, "Reshard", "%s", now.Message)
+	e.emit(r.Recorder, cluster, "%s", now.Message)
 }
 
 // clusterRequeue returns when to reconcile again: soon while slots move,

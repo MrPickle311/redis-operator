@@ -96,8 +96,7 @@ func (r *RedisInstanceReconciler) reconcileVolumeFailures(ctx context.Context, i
 		return r.switchOverFailingPrimary(ctx, instance, ordinal)
 	case deleteReplicaPod:
 		startVolumeOperation(ctx, instance, ordinal, opVolumeReplaced, "PVC "+claim+" is being deleted")
-		r.Recorder.Eventf(instance, nil, corev1.EventTypeWarning, "ReplicaVolumeFailing", "DeletePod",
-			"Deleting Pod %s: its PVC %s is being deleted, a new one follows", name, claim)
+		eventReplicaVolumeDeleted.emit(r.Recorder, instance, "Deleting Pod %s: its PVC %s is being deleted, a new one follows", name, claim)
 		logger.Info("Deleting a replica whose PVC is being deleted", "pod", name, "pvc", claim)
 		return r.deletePod(ctx, instance, ordinal)
 	case recreateReplica:
@@ -105,8 +104,7 @@ func (r *RedisInstanceReconciler) reconcileVolumeFailures(ctx context.Context, i
 		if nodeLost[ordinal] {
 			why = "the node of PVC " + claim + " is lost"
 		}
-		r.Recorder.Eventf(instance, nil, corev1.EventTypeWarning, "ReplicaVolumeFailing", "Recreate",
-			"Recreating %s on a new generated PVC: %s", name, why)
+		eventReplicaVolumeLost.emit(r.Recorder, instance, "Recreating %s on a new generated PVC: %s", name, why)
 		logger.Info("Recreating a replica whose PVC lost its volume", "pod", name, "pvc", claim)
 		startVolumeOperation(ctx, instance, ordinal, opVolumeReplaced, why)
 		if err := r.moveToNewVolume(ctx, instance, ordinal); err != nil {
@@ -140,8 +138,7 @@ func (r *RedisInstanceReconciler) switchOverFailingPrimary(ctx context.Context, 
 		return nil
 	}
 	vol := volumeOf(instance, ordinal)
-	r.Recorder.Eventf(instance, nil, corev1.EventTypeWarning, "PrimaryVolumeFailing", "Switchover",
-		"Switching over to %s: PVC %s of the primary %s is %s", target, vol.ClaimName, instancePodName(instance, ordinal), vol.State)
+	eventPrimaryVolumeFailing.emit(r.Recorder, instance, "Switching over to %s: PVC %s of the primary %s is %s", target, vol.ClaimName, instancePodName(instance, ordinal), vol.State)
 	if clusterOf(instance) != "" {
 		return r.startClusterFailover(ctx, instance, target, "PVC "+vol.ClaimName+" of the master is "+string(vol.State))
 	}

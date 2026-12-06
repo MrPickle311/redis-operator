@@ -336,7 +336,7 @@ func (r *RedisInstanceReconciler) setACLCondition(instance *redisv1.RedisInstanc
 	case acl.ExternalError != "":
 		reason, message = "InvalidExternalACL", "The instances keep the users of the last good file. "+acl.ExternalError
 		if conditionChanged(instance.Status.Conditions, redisv1.ConditionACLReady, message) {
-			r.Recorder.Eventf(instance, nil, corev1.EventTypeWarning, "InvalidExternalACL", "Configure", message)
+			eventInvalidExternalACL.emit(r.Recorder, instance, message)
 		}
 	case len(acl.Rejected) > 0:
 		reason, message = reasonRejected, "Redis refused the rules of "+refusals(acl.Rejected)

@@ -101,7 +101,7 @@ func (r *RedisUserReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	// user at all, so say it once where people look, not only in the status.
 	if previous := meta.FindStatusCondition(user.Status.Conditions, redisv1.ConditionReady); condition.Reason == reasonRejected &&
 		(previous == nil || previous.Reason != reasonRejected || previous.Message != condition.Message) {
-		r.Recorder.Eventf(&user, nil, corev1.EventTypeWarning, "RulesRejected", "Configure", condition.Message)
+		eventRulesRejected.emit(r.Recorder, &user, condition.Message)
 	}
 	meta.SetStatusCondition(&user.Status.Conditions, condition)
 	if err := updateStatus(ctx, r.Client, &user, old, &user.Status); err != nil {

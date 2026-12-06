@@ -62,8 +62,7 @@ func (r *RedisInstanceReconciler) reconcileVolumes(
 		if vol.State != redisv1.VolumeReady {
 			problems = append(problems, fmt.Sprintf("instance %d: %s", ordinal, vol.Message))
 			if vol.State != previous {
-				r.Recorder.Eventf(instance, nil, corev1.EventTypeWarning, "VolumeUnavailable", "Reconcile",
-					"Volume of instance %d is %s: %s", ordinal, vol.State, vol.Message)
+				eventVolumeUnavailable.emit(r.Recorder, instance, "Volume of instance %d is %s: %s", ordinal, vol.State, vol.Message)
 			}
 		}
 	}
@@ -117,8 +116,7 @@ func (r *RedisInstanceReconciler) reconcileMissingPVC(
 		// a foreign one if that write failed, and block the instance for good.
 		vol.UID = ""
 		setVolumeState(vol, redisv1.VolumeMissing, fmt.Sprintf("PVC %s was deleted; a new empty one follows", vol.ClaimName))
-		r.Recorder.Eventf(instance, nil, corev1.EventTypeNormal, "VolumeRecreated", "Reconcile",
-			"Creating a new empty PVC %s for replica %s; it syncs from the primary",
+		eventVolumeRecreated.emit(r.Recorder, instance, "Creating a new empty PVC %s for replica %s; it syncs from the primary",
 			vol.ClaimName, instancePodName(instance, vol.Ordinal))
 		return nil
 	}
@@ -243,8 +241,7 @@ func (r *RedisInstanceReconciler) reconcileRecreate(ctx context.Context, instanc
 			return err
 		}
 		endOperation(instance, opRecreate, outcomeRejected, "", "", "to", target, "reason", reason)(ctx)
-		r.Recorder.Eventf(instance, nil, corev1.EventTypeWarning, "RecreateRejected", "Recreate",
-			"Cannot recreate %s: %s", target, reason)
+		eventRecreateRejected.emit(r.Recorder, instance, "Cannot recreate %s: %s", target, reason)
 		return nil
 	}
 
@@ -259,8 +256,7 @@ func (r *RedisInstanceReconciler) reconcileRecreate(ctx context.Context, instanc
 	}
 
 	logf.FromContext(ctx).Info("Recreating replica on a new volume", "pod", target, "pvc", vol.ClaimName)
-	r.Recorder.Eventf(instance, nil, corev1.EventTypeNormal, "InstanceRecreated", "Recreate",
-		"Recreating %s on a new generated PVC %s", target, vol.ClaimName)
+	eventInstanceRecreated.emit(r.Recorder, instance, "Recreating %s on a new generated PVC %s", target, vol.ClaimName)
 	return nil
 }
 

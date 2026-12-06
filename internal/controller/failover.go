@@ -162,8 +162,7 @@ func (r *RedisInstanceReconciler) startFailover(ctx context.Context, instance *r
 	if err := r.Status().Update(ctx, instance); err != nil {
 		return err
 	}
-	r.Recorder.Eventf(instance, nil, corev1.EventTypeWarning, "FailoverStarted", "Failover",
-		"Promoting %s: %s", target, reason)
+	eventFailoverStarted.emit(r.Recorder, instance, "Promoting %s: %s", target, reason)
 	startOperation(instance, target, reason)
 	logf.FromContext(ctx).Info("Started failover", "from", from, "to", target, "epoch", instance.Status.PrimaryEpoch)
 	return nil
@@ -200,8 +199,7 @@ func (r *RedisInstanceReconciler) continueFailover(ctx context.Context, instance
 		return err
 	}
 	logCompleted(ctx)
-	r.Recorder.Eventf(instance, nil, corev1.EventTypeNormal, "FailoverCompleted", "Failover",
-		"Promoted %s in place of %s", to, from)
+	eventFailoverCompleted.emit(r.Recorder, instance, "Promoted %s in place of %s", to, from)
 	return nil
 }
 

@@ -27,6 +27,8 @@ const (
 	reasonCompleted  = "Completed"
 	reasonFailed     = "Failed"
 	// Of the Migrating condition of a RedisCluster.
+	reasonMoving   = "Moving"
+	reasonWaiting  = "Waiting"
 	reasonBalanced = "Balanced"
 	reasonBlocked  = "Blocked"
 )

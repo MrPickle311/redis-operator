@@ -376,7 +376,7 @@ func (r *RedisInstanceReconciler) setTLSReadyCondition(instance *redisv1.RedisIn
 		message = fmt.Sprintf("The CA in %s expires on %s; clients need a new ca.crt before then",
 			instanceCASecretName(instance), expires.Format(time.DateOnly))
 		if previous := meta.FindStatusCondition(instance.Status.Conditions, redisv1.ConditionTLSReady); previous == nil || previous.Reason != reason {
-			r.Recorder.Eventf(instance, nil, corev1.EventTypeWarning, "CAExpiresSoon", "TLS", message)
+			eventCAExpiresSoon.emit(r.Recorder, instance, message)
 		}
 	}
 	setInstanceCondition(instance, redisv1.ConditionTLSReady, metav1.ConditionTrue, reason, message)
@@ -387,7 +387,7 @@ func (r *RedisInstanceReconciler) setTLSReadyCondition(instance *redisv1.RedisIn
 func (r *RedisInstanceReconciler) setTLSNotReady(instance *redisv1.RedisInstance, problem string) {
 	message := problem + "; Redis keeps the certificate it serves"
 	if conditionChanged(instance.Status.Conditions, redisv1.ConditionTLSReady, message) {
-		r.Recorder.Eventf(instance, nil, corev1.EventTypeWarning, "InvalidCertificate", "TLS", message)
+		eventInvalidCertificate.emit(r.Recorder, instance, message)
 	}
 	setInstanceCondition(instance, redisv1.ConditionTLSReady, metav1.ConditionFalse, "InvalidCertificate", message)
 }

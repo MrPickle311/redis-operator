@@ -83,6 +83,6 @@ func setMigrating(cluster *redisv1.RedisCluster, status metav1.ConditionStatus, 
 // once the slots to move are counted.
 func setWaiting(cluster *redisv1.RedisCluster, wait string) {
 	if m := cluster.Status.SlotMigration; m != nil {
-		setMigrating(cluster, metav1.ConditionTrue, "Waiting", fmt.Sprintf("%d slots to move; waiting for %s", m.SlotsToMove, wait))
+		setMigrating(cluster, metav1.ConditionTrue, reasonWaiting, fmt.Sprintf("%d slots to move; waiting for %s", m.SlotsToMove, wait))
 	}
 }

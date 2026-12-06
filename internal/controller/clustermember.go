@@ -110,8 +110,7 @@ func (r *RedisInstanceReconciler) startClusterFailover(ctx context.Context, inst
 		fmt.Sprintf("Failing over from %s to %s", instance.Status.CurrentPrimary, target))
 	startOperation(instance, target, reason)
 	logf.FromContext(ctx).Info("Started cluster failover", "from", instance.Status.CurrentPrimary, "to", target)
-	r.Recorder.Eventf(instance, nil, corev1.EventTypeNormal, "Switchover", "Switchover",
-		"Failing over from %s to %s", instance.Status.CurrentPrimary, target)
+	eventSwitchover.emit(r.Recorder, instance, "Failing over from %s to %s", instance.Status.CurrentPrimary, target)
 	return r.Status().Update(ctx, instance)
 }
 
@@ -134,8 +133,7 @@ func (r *RedisInstanceReconciler) finishClusterFailover(ctx context.Context, ins
 		endOperation(instance, opSwitchover, outcomeCompleted, target, redisv1.ConditionSwitchover, "from", from, "to", target)(ctx)
 		instance.Status.TargetPrimary = ""
 		r.setSwitchoverCondition(instance, metav1.ConditionFalse, reasonCompleted, "The master moved to "+target)
-		r.Recorder.Eventf(instance, nil, corev1.EventTypeNormal, "SwitchoverCompleted", "Switchover",
-			"Moved the master to %s", target)
+		eventSwitchoverCompleted.emit(r.Recorder, instance, "Moved the master to %s", target)
 		return
 	}
 	if started := meta.FindStatusCondition(instance.Status.Conditions, redisv1.ConditionSwitchover); started == nil ||

@@ -224,8 +224,7 @@ func (r *RedisInstanceReconciler) cleanupExcessPods(ctx context.Context, instanc
 			// Deleting the primary would lose the writes not yet replicated.
 			// A shard moves its master on its own, see reconcileShardScaleDown.
 			if clusterOf(instance) == "" {
-				r.Recorder.Eventf(instance, nil, corev1.EventTypeWarning, "ScaleDownBlocked", "ScaleDown",
-					"Pod %s is the primary; switch over to a remaining instance first", name)
+				eventScaleDownBlocked.emit(r.Recorder, instance, "Pod %s is the primary; switch over to a remaining instance first", name)
 			}
 			continue
 		}

@@ -136,8 +136,7 @@ func (r *RedisInstanceReconciler) startSwitchover(ctx context.Context, instance 
 func (r *RedisInstanceReconciler) rejectSwitchover(ctx context.Context, instance *redisv1.RedisInstance, target, reason string) {
 	endOperation(instance, opSwitchover, outcomeRejected, "", "",
 		"from", instance.Status.CurrentPrimary, "to", target, "reason", reason)(ctx)
-	r.Recorder.Eventf(instance, nil, corev1.EventTypeWarning, "SwitchoverRejected", "Switchover",
-		"Cannot switch over to %s: %s", target, reason)
+	eventSwitchoverRejected.emit(r.Recorder, instance, "Cannot switch over to %s: %s", target, reason)
 }
 
 // finishSwitchover makes the target the primary. The replication loop of the
@@ -152,8 +151,7 @@ func (r *RedisInstanceReconciler) finishSwitchover(ctx context.Context, instance
 		return err
 	}
 	logCompleted(ctx)
-	r.Recorder.Eventf(instance, nil, corev1.EventTypeNormal, "SwitchoverCompleted", "Switchover",
-		"Moved the primary from %s to %s", from, to)
+	eventSwitchoverCompleted.emit(r.Recorder, instance, "Moved the primary from %s to %s", from, to)
 	return nil
 }
 
@@ -184,7 +182,7 @@ func (r *RedisInstanceReconciler) failSwitchover(instance *redisv1.RedisInstance
 	r.setSwitchoverCondition(instance, metav1.ConditionFalse, reasonFailed, message)
 	return func(ctx context.Context) {
 		logFailed(ctx)
-		r.Recorder.Eventf(instance, nil, corev1.EventTypeWarning, "SwitchoverFailed", "Switchover", message)
+		eventSwitchoverFailed.emit(r.Recorder, instance, message)
 	}
 }
 

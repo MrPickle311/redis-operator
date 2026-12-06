@@ -122,8 +122,7 @@ func (r *RedisInstanceReconciler) reconcileCordon(ctx context.Context, instance 
 		return nil
 	}
 	target := instancePodName(instance, best)
-	r.Recorder.Eventf(instance, nil, corev1.EventTypeNormal, "PrimaryNodeCordoned", "Switchover",
-		"Switching over to %s: node %s of the primary is cordoned", target, node)
+	eventPrimaryNodeCordoned.emit(r.Recorder, instance, "Switching over to %s: node %s of the primary is cordoned", target, node)
 	return r.startSwitchover(ctx, instance, target, "node "+node+" of the primary is cordoned")
 }
 

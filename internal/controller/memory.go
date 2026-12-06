@@ -31,7 +31,7 @@ func (r *RedisInstanceReconciler) setMemoryLimitedCondition(instance *redisv1.Re
 	message := "The redis container has no memory limit, so Redis runs without maxmemory " +
 		"and may be OOMKilled; set spec.resources.limits.memory"
 	if !meta.IsStatusConditionFalse(instance.Status.Conditions, redisv1.ConditionMemoryLimited) {
-		r.Recorder.Eventf(instance, nil, corev1.EventTypeWarning, "MemoryLimitMissing", "Reconcile", message)
+		eventMemoryLimitMissing.emit(r.Recorder, instance, message)
 	}
 	setInstanceCondition(instance, redisv1.ConditionMemoryLimited, metav1.ConditionFalse, "MemoryLimitMissing", message)
 }
