@@ -1,8 +1,12 @@
 package controller
 
 import (
+	"context"
+
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	redisv1 "github.com/MrPickle311/redis-operator/api/v1"
 )
@@ -23,6 +27,14 @@ func setInstanceCondition(instance *redisv1.RedisInstance, conditionType string,
 // setClusterCondition sets a condition of the RedisCluster.
 func setClusterCondition(cluster *redisv1.RedisCluster, conditionType string, status metav1.ConditionStatus, reason, message string) {
 	setCondition(&cluster.Status.Conditions, cluster.Generation, conditionType, status, reason, message)
+}
+
+// updateStatus writes the status of obj, current, when it differs from old.
+func updateStatus[S any](ctx context.Context, c client.Client, obj client.Object, old, current *S) error {
+	if equality.Semantic.DeepEqual(old, current) {
+		return nil
+	}
+	return c.Status().Update(ctx, obj)
 }
 
 // conditionChanged reports whether the condition would get another message,

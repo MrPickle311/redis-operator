@@ -60,15 +60,16 @@ func IssueClientCert(ca KeyPair, commonName string, validity time.Duration) (Key
 }
 
 // NeedsRenewal reports whether less than a third of the certificate's
-// lifetime is left at the given time.
-func NeedsRenewal(certPEM []byte, now time.Time) (bool, error) {
+// lifetime is left at the given time. A certificate that does not parse,
+// e.g. a missing one, needs it too.
+func NeedsRenewal(certPEM []byte, now time.Time) bool {
 	cert, err := parseCert(certPEM)
 	if err != nil {
-		return false, err
+		return true
 	}
 	lifetime := cert.NotAfter.Sub(cert.NotBefore)
 	renewAt := cert.NotBefore.Add(lifetime * 2 / 3)
-	return !now.Before(renewAt), nil
+	return !now.Before(renewAt)
 }
 
 // DNSNames returns the DNS names a certificate is valid for.

@@ -21,7 +21,6 @@ import (
 	"fmt"
 
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -39,7 +38,6 @@ import (
 	redisv1 "github.com/MrPickle311/redis-operator/api/v1"
 	"github.com/MrPickle311/redis-operator/internal/imapi"
 	"github.com/MrPickle311/redis-operator/internal/imclient"
-	"github.com/MrPickle311/redis-operator/internal/pki"
 )
 
 // RedisClusterReconciler reconciles a RedisCluster object
@@ -97,10 +95,8 @@ func (r *RedisClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request
 
 	setClusterStatus(&cluster, topo, total, shardsReady)
 	r.recordMigratingEvent(&cluster, oldStatus)
-	if !equality.Semantic.DeepEqual(oldStatus, &cluster.Status) {
-		if err := r.Status().Update(ctx, &cluster); err != nil {
-			return ctrl.Result{}, err
-		}
+	if err := updateStatus(ctx, r.Client, &cluster, oldStatus, &cluster.Status); err != nil {
+		return ctrl.Result{}, err
 	}
 	return clusterRequeue(&cluster, len(actions) > 0), nil
 }
@@ -188,7 +184,7 @@ func clusterRequeue(cluster *redisv1.RedisCluster, building bool) ctrl.Result {
 
 // shardName returns the RedisInstance of the shard.
 func shardName(cluster *redisv1.RedisCluster, shard int32) string {
-	return fmt.Sprintf("%s-%d", cluster.Name, shard)
+	return ordinalName(cluster.Name, shard)
 }
 
 // ensureCA creates the CA every shard issues the certificate of Redis from.
@@ -198,16 +194,8 @@ func (r *RedisClusterReconciler) ensureCA(ctx context.Context, cluster *redisv1.
 	if !apierrors.IsNotFound(err) {
 		return err
 	}
-	ca, err := pki.NewCA(fmt.Sprintf("%s/%s Redis CA", cluster.Namespace, cluster.Name), instanceCAValidity)
-	if err != nil {
-		return err
-	}
-	secret.Data = map[string][]byte{imapi.CACertKey: ca.CertPEM, caKeyKey: ca.KeyPEM}
-	if err := ctrl.SetControllerReference(cluster, secret, r.Scheme); err != nil {
-		return err
-	}
-	logf.FromContext(ctx).Info("Creating the CA of the TLS of Redis", "name", secret.Name)
-	return ignoreAlreadyExists(r.Create(ctx, secret))
+	_, err = createRedisCA(ctx, r.Client, r.Scheme, cluster, secret)
+	return ignoreAlreadyExists(err)
 }
 
 // ensureShard makes the RedisInstance of the shard follow the spec of the
@@ -274,7 +262,7 @@ func shardNodeList(cluster *redisv1.RedisCluster, total int32) []clusterNode {
 	for shard := range total {
 		instance := shardName(cluster, shard)
 		for ordinal := range cluster.Spec.InstancesPerShard {
-			node := clusterNode{shard: shard, pod: fmt.Sprintf("%s-%d", instance, ordinal)}
+			node := clusterNode{shard: shard, pod: ordinalName(instance, ordinal)}
 			node.host = imapi.PodFQDN(node.pod, instance, cluster.Namespace)
 			nodes = append(nodes, node)
 		}
@@ -330,5 +318,5 @@ func (r *RedisClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		// The Pods belong to the shards; a new one may need to join.
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(clusterOfPod)).
 		Named("rediscluster").
-		Complete(Instrument("RedisCluster", r))
+		Complete(Instrument(kindRedisCluster, r))
 }

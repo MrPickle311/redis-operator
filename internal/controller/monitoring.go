@@ -167,7 +167,7 @@ type gaugeFunc func(desc *prometheus.Desc, value float64, labels ...string)
 func collectInstance(gauge gaugeFunc, i *redisv1.RedisInstance) {
 	ns, name := i.Namespace, i.Name
 	for ordinal := range i.Spec.Instances {
-		pod := fmt.Sprintf("%s-%d", name, ordinal)
+		pod := instancePodName(i, ordinal)
 		role := 0.0
 		switch pod {
 		case i.Status.TargetPrimary:
@@ -184,7 +184,7 @@ func collectInstance(gauge gaugeFunc, i *redisv1.RedisInstance) {
 		gauge(volumeDesc, 1, ns, name, strconv.Itoa(int(v.Ordinal)), string(v.State))
 	}
 	for _, cond := range i.Status.Conditions {
-		gauge(conditionDesc, boolValue(cond.Status == "True"), ns, "RedisInstance", name, cond.Type, cond.Reason)
+		gauge(conditionDesc, boolValue(cond.Status == metav1.ConditionTrue), ns, kindRedisInstance, name, cond.Type, cond.Reason)
 	}
 }
 
@@ -208,7 +208,7 @@ func collectCluster(gauge gaugeFunc, cl *redisv1.RedisCluster) {
 		gauge(slotBlockDesc, float64(shard), ns, name, fmt.Sprintf("%05d-%05d", first, first+slotBlockSize-1))
 	}
 	for _, cond := range cl.Status.Conditions {
-		gauge(conditionDesc, boolValue(cond.Status == "True"), ns, "RedisCluster", name, cond.Type, cond.Reason)
+		gauge(conditionDesc, boolValue(cond.Status == metav1.ConditionTrue), ns, kindRedisCluster, name, cond.Type, cond.Reason)
 	}
 }
 
@@ -217,7 +217,7 @@ func collectCluster(gauge gaugeFunc, cl *redisv1.RedisCluster) {
 func slotBlockShards(shards []redisv1.ShardStatus, cluster string) []int {
 	counts := make([]map[int]int, slots.Count/slotBlockSize)
 	for _, s := range shards {
-		shard, err := strconv.Atoi(strings.TrimPrefix(s.Name, cluster+"-"))
+		shard, err := ordinalFromPodName(s.Name, cluster)
 		if err != nil {
 			continue
 		}
@@ -226,7 +226,7 @@ func slotBlockShards(shards []redisv1.ShardStatus, cluster string) []int {
 			if counts[block] == nil {
 				counts[block] = map[int]int{}
 			}
-			counts[block][shard]++
+			counts[block][int(shard)]++
 		}
 	}
 	owners := make([]int, len(counts))

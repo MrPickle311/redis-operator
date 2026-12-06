@@ -7,9 +7,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	redisv1 "github.com/MrPickle311/redis-operator/api/v1"
@@ -101,8 +99,7 @@ func (r *RedisInstanceReconciler) reconcileVolumeFailures(ctx context.Context, i
 		r.Recorder.Eventf(instance, nil, corev1.EventTypeWarning, "ReplicaVolumeFailing", "DeletePod",
 			"Deleting Pod %s: its PVC %s is being deleted, a new one follows", name, claim)
 		logger.Info("Deleting a replica whose PVC is being deleted", "pod", name, "pvc", claim)
-		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: instance.Namespace}}
-		return client.IgnoreNotFound(r.Delete(ctx, pod))
+		return r.deletePod(ctx, instance, ordinal)
 	case recreateReplica:
 		why := "PVC " + claim + " lost its volume"
 		if nodeLost[ordinal] {

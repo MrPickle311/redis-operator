@@ -15,6 +15,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -87,7 +88,7 @@ func mountRedisTLS(pod *corev1.Pod, instance *redisv1.RedisInstance) {
 // ponytail: assumes the cluster domain cluster.local; a flag of the operator
 // if a cluster uses another one.
 func redisDNSNames(instance *redisv1.RedisInstance) []string {
-	services := []string{instance.Name + "-rw", instance.Name + "-ro", instance.Name + "-r"}
+	services := clientServiceNames(instance)
 	if cluster := clusterOf(instance); cluster != "" {
 		services = []string{cluster} // the seed Service of the RedisCluster
 	}
@@ -100,7 +101,7 @@ func redisDNSNames(instance *redisv1.RedisInstance) []string {
 			service+"."+instance.Namespace+".svc.cluster.local",
 		)
 	}
-	return append(names, "*."+headlessServiceName(instance)+"."+instance.Namespace+".svc")
+	return append(names, serverCertDNSName(instance))
 }
 
 // serverCert is the certificate Redis serves, with the CA that issued it,
@@ -175,7 +176,7 @@ func (r *RedisInstanceReconciler) serverCertificate(ctx context.Context, instanc
 	if err != nil && !apierrors.IsNotFound(err) {
 		return serverCert{}, "", err
 	}
-	if !needsNewRedisCert(&current, ca, redisDNSNames(instance), time.Now()) {
+	if !needsNewCert(&current, ca, redisDNSNames(instance), time.Now()) {
 		return serverCert{
 				cert: current.Data[corev1.TLSCertKey],
 				key:  current.Data[corev1.TLSPrivateKeyKey],
@@ -194,8 +195,8 @@ func (r *RedisInstanceReconciler) serverCertificate(ctx context.Context, instanc
 // the client Services, qualified, and every Pod, which replicas connect to.
 func requiredDNSNames(instance *redisv1.RedisInstance) []string {
 	names := make([]string, 0, 3+int(instance.Spec.Instances))
-	for _, suffix := range []string{"rw", "ro", "r"} {
-		names = append(names, instance.Name+"-"+suffix+"."+instance.Namespace+".svc")
+	for _, service := range clientServiceNames(instance) {
+		names = append(names, service+"."+instance.Namespace+".svc")
 	}
 	for ordinal := range instance.Spec.Instances {
 		names = append(names, podFQDN(instance, ordinal))
@@ -252,6 +253,25 @@ func (r *RedisInstanceReconciler) clientCA(ctx context.Context, instance *redisv
 	return secret.Data[ref.Key], "", nil
 }
 
+// createRedisCA creates, in secret, the CA the certificates of Redis of owner,
+// a RedisInstance or a RedisCluster, are issued from.
+func createRedisCA(ctx context.Context, c client.Client, scheme *runtime.Scheme, owner client.Object,
+	secret *corev1.Secret) (pki.KeyPair, error) {
+	ca, err := pki.NewCA(fmt.Sprintf("%s/%s Redis CA", owner.GetNamespace(), owner.GetName()), instanceCAValidity)
+	if err != nil {
+		return pki.KeyPair{}, err
+	}
+	secret.Data = map[string][]byte{imapi.CACertKey: ca.CertPEM, caKeyKey: ca.KeyPEM}
+	if err := ctrl.SetControllerReference(owner, secret, scheme); err != nil {
+		return pki.KeyPair{}, err
+	}
+	logf.FromContext(ctx).Info("Creating the CA of the TLS of Redis", "name", secret.Name)
+	if err := c.Create(ctx, secret); err != nil {
+		return pki.KeyPair{}, err
+	}
+	return ca, nil
+}
+
 // ensureInstanceCA returns the CA of the instance, creating it once. It is
 // never replaced on its own: clients trust it.
 func (r *RedisInstanceReconciler) ensureInstanceCA(ctx context.Context, instance *redisv1.RedisInstance) (pki.KeyPair, error) {
@@ -261,19 +281,7 @@ func (r *RedisInstanceReconciler) ensureInstanceCA(ctx context.Context, instance
 		return pki.KeyPair{}, fmt.Errorf("waiting for the RedisCluster to create the CA %s", secret.Name)
 	}
 	if apierrors.IsNotFound(err) {
-		ca, err := pki.NewCA(fmt.Sprintf("%s/%s Redis CA", instance.Namespace, instance.Name), instanceCAValidity)
-		if err != nil {
-			return pki.KeyPair{}, err
-		}
-		secret.Data = map[string][]byte{imapi.CACertKey: ca.CertPEM, caKeyKey: ca.KeyPEM}
-		if err := ctrl.SetControllerReference(instance, secret, r.Scheme); err != nil {
-			return pki.KeyPair{}, err
-		}
-		logf.FromContext(ctx).Info("Creating the CA of the TLS of Redis", "name", secret.Name)
-		if err := r.Create(ctx, secret); err != nil {
-			return pki.KeyPair{}, err
-		}
-		return ca, nil
+		return createRedisCA(ctx, r.Client, r.Scheme, instance, secret)
 	}
 	if err != nil {
 		return pki.KeyPair{}, err
@@ -338,13 +346,12 @@ func needsNewReplicationCert(cert []byte, ca pki.KeyPair, now time.Time) bool {
 	if pki.Verify(cert, ca.CertPEM, "", x509.ExtKeyUsageClientAuth) != nil {
 		return true
 	}
-	renew, err := pki.NeedsRenewal(cert, now)
-	return renew || err != nil
+	return pki.NeedsRenewal(cert, now)
 }
 
-// needsNewRedisCert reports whether the Secret has no certificate yet, one
+// needsNewCert reports whether the TLS Secret has no certificate yet, one
 // from another CA, for other names, or in the last third of its lifetime.
-func needsNewRedisCert(secret *corev1.Secret, ca pki.KeyPair, names []string, now time.Time) bool {
+func needsNewCert(secret *corev1.Secret, ca pki.KeyPair, names []string, now time.Time) bool {
 	if !bytes.Equal(secret.Data[imapi.CACertKey], ca.CertPEM) {
 		return true
 	}
@@ -352,8 +359,7 @@ func needsNewRedisCert(secret *corev1.Secret, ca pki.KeyPair, names []string, no
 	if err != nil || !slices.Equal(certNames, names) {
 		return true
 	}
-	renew, err := pki.NeedsRenewal(secret.Data[corev1.TLSCertKey], now)
-	return renew || err != nil
+	return pki.NeedsRenewal(secret.Data[corev1.TLSCertKey], now)
 }
 
 // setTLSReadyCondition sets TLSReady to True. For a certificate from the CA

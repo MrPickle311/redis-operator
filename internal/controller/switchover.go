@@ -164,18 +164,28 @@ func (r *RedisInstanceReconciler) abortSwitchover(ctx context.Context, instance 
 	if _, err := r.InstanceManager.Promote(ctx, primaryHost, instance.Status.PrimaryEpoch); err != nil {
 		return err
 	}
-	target := instance.Status.TargetPrimary
-	instance.Status.TargetPrimary = ""
-	message := fmt.Sprintf("%s did not catch up with the primary within %s", target, switchoverTimeout)
-	logFailed := endOperation(instance, opSwitchover, outcomeFailed, target, redisv1.ConditionSwitchover,
-		"from", instance.Status.CurrentPrimary, "to", target, "reason", message)
-	r.setSwitchoverCondition(instance, metav1.ConditionFalse, reasonFailed, message)
+	announce := r.failSwitchover(instance,
+		fmt.Sprintf("%s did not catch up with the primary within %s", instance.Status.TargetPrimary, switchoverTimeout))
 	if err := r.Status().Update(ctx, instance); err != nil {
 		return err
 	}
-	logFailed(ctx)
-	r.Recorder.Eventf(instance, nil, corev1.EventTypeWarning, "SwitchoverFailed", "Switchover", message)
+	announce(ctx)
 	return nil
+}
+
+// failSwitchover ends the switchover to status.targetPrimary as failed, for
+// message, in the status. The func it returns logs it and emits the Event;
+// call it once the status is written.
+func (r *RedisInstanceReconciler) failSwitchover(instance *redisv1.RedisInstance, message string) func(context.Context) {
+	target := instance.Status.TargetPrimary
+	instance.Status.TargetPrimary = ""
+	logFailed := endOperation(instance, opSwitchover, outcomeFailed, target, redisv1.ConditionSwitchover,
+		"from", instance.Status.CurrentPrimary, "to", target, "reason", message)
+	r.setSwitchoverCondition(instance, metav1.ConditionFalse, reasonFailed, message)
+	return func(ctx context.Context) {
+		logFailed(ctx)
+		r.Recorder.Eventf(instance, nil, corev1.EventTypeWarning, "SwitchoverFailed", "Switchover", message)
+	}
 }
 
 func (r *RedisInstanceReconciler) setSwitchoverCondition(instance *redisv1.RedisInstance, status metav1.ConditionStatus, reason, message string) {

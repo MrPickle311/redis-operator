@@ -36,9 +36,7 @@ func (r *RedisInstanceReconciler) reconcileSafeStart(ctx context.Context, instan
 		return 0, nil
 	}
 	host := podFQDN(instance, primaryOrdinal(instance))
-	callCtx, cancel := context.WithTimeout(ctx, failoverCallTimeout)
-	primary, err := r.InstanceManager.Status(callCtx, host)
-	cancel()
+	primary, err := r.quickStatus(ctx, host)
 	if err != nil || primary.Role != imapi.RoleMaster || !primary.AwaitingApproval {
 		return safeStartPollInterval, nil // still starting
 	}

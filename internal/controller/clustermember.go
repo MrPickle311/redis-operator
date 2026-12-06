@@ -23,9 +23,6 @@ import (
 // Service of the cluster selects them by it.
 const labelCluster = "redis.operator.com/cluster"
 
-// kindRedisCluster is the kind of a RedisCluster in references to it.
-const kindRedisCluster = "RedisCluster"
-
 // clusterOf returns the RedisCluster the instance is a shard of, or "" for a
 // RedisInstance of its own. A shard runs Redis in cluster mode: Redis Cluster
 // elects the masters, so the logic of the primary of the operator is off.
@@ -143,12 +140,7 @@ func (r *RedisInstanceReconciler) finishClusterFailover(ctx context.Context, ins
 	}
 	if started := meta.FindStatusCondition(instance.Status.Conditions, redisv1.ConditionSwitchover); started == nil ||
 		time.Since(started.LastTransitionTime.Time) > switchoverTimeout {
-		instance.Status.TargetPrimary = ""
-		message := fmt.Sprintf("%s did not take over within %s", target, switchoverTimeout)
-		endOperation(instance, opSwitchover, outcomeFailed, target, redisv1.ConditionSwitchover,
-			"from", instance.Status.CurrentPrimary, "to", target, "reason", message)(ctx)
-		r.setSwitchoverCondition(instance, metav1.ConditionFalse, reasonFailed, message)
-		r.Recorder.Eventf(instance, nil, corev1.EventTypeWarning, "SwitchoverFailed", "Switchover", message)
+		r.failSwitchover(instance, fmt.Sprintf("%s did not take over within %s", target, switchoverTimeout))(ctx)
 	}
 }
 
@@ -213,10 +205,8 @@ func (r *RedisInstanceReconciler) reconcileShard(ctx context.Context, instance *
 	pending := r.reconcileConfig(ctx, instance)
 	pending = r.reconcileACLApplied(ctx, instance) || pending
 
-	r.setMemoryLimitedCondition(instance, pods.memoryUnlimited)
+	r.recordPods(instance, pods)
 	meta.SetStatusCondition(&instance.Status.Conditions, readyCondition(instance, pods.readyCount(), len(pods.outdated)))
-	instance.Status.ReadyInstances = pods.readyCount()
-	instance.Status.Phase = fmt.Sprintf("%d/%d ready", pods.readyCount(), instance.Spec.Instances)
 	if err := r.saveStatus(ctx, instance, saved); err != nil {
 		return ctrl.Result{}, err
 	}

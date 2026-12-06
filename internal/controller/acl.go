@@ -311,9 +311,7 @@ func (r *RedisInstanceReconciler) reconcileACLApplied(ctx context.Context, insta
 		if err := r.Get(ctx, types.NamespacedName{Name: instancePodName(instance, ordinal), Namespace: instance.Namespace}, &pod); err != nil || !isPodRunning(&pod) {
 			continue
 		}
-		callCtx, cancel := context.WithTimeout(ctx, failoverCallTimeout)
-		status, err := r.InstanceManager.Status(callCtx, podFQDN(instance, ordinal))
-		cancel()
+		status, err := r.quickStatus(ctx, podFQDN(instance, ordinal))
 		if err != nil || status.ACLDigest != instance.Status.ACL.Digest {
 			applied = false
 			continue
@@ -356,7 +354,7 @@ func (r *RedisInstanceReconciler) instancesOfUser(ctx context.Context, obj clien
 	if !ok {
 		return nil
 	}
-	return r.instancesWhere(ctx, user, "RedisUser", func(instance *redisv1.RedisInstance) bool { return targets(user, instance) })
+	return r.instancesWhere(ctx, user, kindRedisUser, func(instance *redisv1.RedisInstance) bool { return targets(user, instance) })
 }
 
 // usesPasswordSecret reports whether the password of the user is in the Secret.

@@ -269,8 +269,7 @@ func (r *RedisInstanceReconciler) reconcileRecreate(ctx context.Context, instanc
 // generated PVC, which reconcileVolumes creates once the old one is gone. The
 // caller writes the status.
 func (r *RedisInstanceReconciler) moveToNewVolume(ctx context.Context, instance *redisv1.RedisInstance, ordinal int32) error {
-	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: instancePodName(instance, ordinal), Namespace: instance.Namespace}}
-	if err := client.IgnoreNotFound(r.Delete(ctx, pod)); err != nil {
+	if err := r.deletePod(ctx, instance, ordinal); err != nil {
 		return err
 	}
 	if err := r.deleteOwnedPVC(ctx, instance, ordinal); err != nil {

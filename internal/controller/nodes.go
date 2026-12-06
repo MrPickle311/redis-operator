@@ -25,7 +25,7 @@ import (
 // takes at most one of them and a replica is left to take over.
 func podAffinity(instance *redisv1.RedisInstance) *corev1.Affinity {
 	term := corev1.PodAffinityTerm{
-		LabelSelector: &metav1.LabelSelector{MatchLabels: map[string]string{labelInstance: instance.Name}},
+		LabelSelector: &metav1.LabelSelector{MatchLabels: instanceSelector(instance)},
 		TopologyKey:   corev1.LabelHostname,
 	}
 	antiAffinity := &corev1.PodAntiAffinity{}
@@ -147,14 +147,6 @@ func (r *RedisInstanceReconciler) instancesOnCordonedNode(ctx context.Context, o
 	if node, ok := obj.(*corev1.Node); !ok || !node.Spec.Unschedulable {
 		return nil
 	}
-	var instances redisv1.RedisInstanceList
-	if err := r.List(ctx, &instances); err != nil {
-		logf.FromContext(ctx).Error(err, "Failed to list RedisInstances for a cordoned node", "node", obj.GetName())
-		return nil
-	}
-	requests := make([]reconcile.Request, 0, len(instances.Items))
-	for _, instance := range instances.Items {
-		requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&instance)})
-	}
-	return requests
+	// A Node has no namespace: every RedisInstance.
+	return r.instancesWhere(ctx, obj, "Node", func(*redisv1.RedisInstance) bool { return true })
 }

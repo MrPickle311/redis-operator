@@ -59,8 +59,8 @@ func TestNeedsNewRedisCert(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := needsNewRedisCert(tt.secret, ca, names, tt.now); got != tt.want {
-				t.Errorf("needsNewRedisCert() = %v, want %v", got, tt.want)
+			if got := needsNewCert(tt.secret, ca, names, tt.now); got != tt.want {
+				t.Errorf("needsNewCert() = %v, want %v", got, tt.want)
 			}
 		})
 	}

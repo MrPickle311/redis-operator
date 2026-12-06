@@ -160,20 +160,16 @@ func TestNeedsRenewalInTheLastThirdOfTheLifetime(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			renew, err := NeedsRenewal(server.CertPEM, tt.at)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if renew != tt.renew {
+			if renew := NeedsRenewal(server.CertPEM, tt.at); renew != tt.renew {
 				t.Errorf("NeedsRenewal() = %v, want %v", renew, tt.renew)
 			}
 		})
 	}
 }
 
-func TestNeedsRenewalRejectsGarbage(t *testing.T) {
-	if _, err := NeedsRenewal([]byte("not a certificate"), time.Now()); err == nil {
-		t.Fatal("NeedsRenewal() accepted invalid PEM")
+func TestNeedsRenewalOfGarbage(t *testing.T) {
+	if !NeedsRenewal([]byte("not a certificate"), time.Now()) {
+		t.Fatal("NeedsRenewal() = false for invalid PEM, want true")
 	}
 }
 

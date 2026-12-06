@@ -1,7 +1,6 @@
 package controller
 
 import (
-	"bytes"
 	"context"
 	"time"
 
@@ -69,7 +68,7 @@ func (r *RedisInstanceReconciler) ensureServerSecret(ctx context.Context, instan
 		if err := ctrl.SetControllerReference(instance, secret, r.Scheme); err != nil {
 			return err
 		}
-		if !r.needsNewServerCert(secret) {
+		if !needsNewCert(secret, r.CA, []string{serverCertDNSName(instance)}, time.Now()) {
 			return nil
 		}
 
@@ -89,14 +88,4 @@ func (r *RedisInstanceReconciler) ensureServerSecret(ctx context.Context, instan
 		logf.FromContext(ctx).Info("Reconciled Instance Manager TLS Secret", "name", secret.Name, "operation", result)
 	}
 	return err
-}
-
-// needsNewServerCert reports whether the Secret has no certificate yet, one
-// from a previous CA, or one in the last third of its lifetime.
-func (r *RedisInstanceReconciler) needsNewServerCert(secret *corev1.Secret) bool {
-	if !bytes.Equal(secret.Data[imapi.CACertKey], r.CA.CertPEM) {
-		return true
-	}
-	renew, err := pki.NeedsRenewal(secret.Data[corev1.TLSCertKey], time.Now())
-	return renew || err != nil
 }

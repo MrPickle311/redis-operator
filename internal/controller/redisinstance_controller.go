@@ -20,12 +20,12 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -95,7 +95,7 @@ func buildRedisPod(instance *redisv1.RedisInstance, ordinal int32, operatorImage
 
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      fmt.Sprintf("%s-%d", instance.Name, ordinal),
+			Name:      instancePodName(instance, ordinal),
 			Namespace: instance.Namespace,
 			Labels:    rolePodLabels(instance, podRole(instance, ordinal)),
 		},
@@ -211,46 +211,32 @@ func imProbe(path string) *corev1.Probe {
 	}
 }
 
-func (r *RedisInstanceReconciler) cleanupExcessPods(ctx context.Context, instance *redisv1.RedisInstance) error {
-	logger := logf.FromContext(ctx)
-
-	var podList corev1.PodList
-
-	if err := r.List(ctx, &podList,
-		client.InNamespace(instance.Namespace),
-		client.MatchingLabels(instanceSelector(instance)),
-	); err != nil {
-		return err
-	}
-
-	for _, pod := range podList.Items {
-		ordinal, err := ordinalFromPodName(pod.Name, instance.Name)
-		if err != nil {
+// cleanupExcessPods deletes the Pods, of podExists, above spec.instances, with
+// their generated PVCs. The primary stays until it has moved.
+func (r *RedisInstanceReconciler) cleanupExcessPods(ctx context.Context, instance *redisv1.RedisInstance,
+	podExists map[int32]bool) error {
+	for _, ordinal := range slices.Sorted(maps.Keys(podExists)) {
+		name := instancePodName(instance, ordinal)
+		if ordinal < instance.Spec.Instances {
 			continue
 		}
-
-		if ordinal >= instance.Spec.Instances {
-			if pod.Name == instance.Status.CurrentPrimary {
-				// Deleting the primary would lose the writes not yet replicated.
-				// A shard moves its master on its own, see reconcileShardScaleDown.
-				if clusterOf(instance) != "" {
-					continue
-				}
+		if name == instance.Status.CurrentPrimary {
+			// Deleting the primary would lose the writes not yet replicated.
+			// A shard moves its master on its own, see reconcileShardScaleDown.
+			if clusterOf(instance) == "" {
 				r.Recorder.Eventf(instance, nil, corev1.EventTypeWarning, "ScaleDownBlocked", "ScaleDown",
-					"Pod %s is the primary; switch over to a remaining instance first", pod.Name)
-				continue
+					"Pod %s is the primary; switch over to a remaining instance first", name)
 			}
-			logger.Info("removing redundant Pod", "name", pod.Name)
-			if err := r.Delete(ctx, &pod); err != nil && !apierrors.IsNotFound(err) {
-				return err
-			}
-
-			if err := r.deleteOwnedPVC(ctx, instance, ordinal); err != nil {
-				return err
-			}
+			continue
+		}
+		logf.FromContext(ctx).Info("Removing redundant Pod", "name", name)
+		if err := r.deletePod(ctx, instance, ordinal); err != nil {
+			return err
+		}
+		if err := r.deleteOwnedPVC(ctx, instance, ordinal); err != nil {
+			return err
 		}
 	}
-
 	return nil
 }
 
@@ -468,9 +454,9 @@ func (r *RedisInstanceReconciler) ensureServices(ctx context.Context, instance *
 	services := []*corev1.Service{buildHeadlessService(instance)}
 	if clusterOf(instance) == "" {
 		services = append(services,
-			buildClientService(instance, "rw", map[string]string{labelRole: rolePrimary}),
-			buildClientService(instance, "ro", map[string]string{labelRole: roleReplica}),
-			buildClientService(instance, "r", nil),
+			buildClientService(instance, serviceRW, map[string]string{labelRole: rolePrimary}),
+			buildClientService(instance, serviceRO, map[string]string{labelRole: roleReplica}),
+			buildClientService(instance, serviceR, nil),
 		)
 	}
 	for _, svc := range services {
@@ -485,10 +471,7 @@ func (r *RedisInstanceReconciler) ensureServices(ctx context.Context, instance *
 // and then copies it into saved.
 func (r *RedisInstanceReconciler) saveStatus(ctx context.Context, instance *redisv1.RedisInstance,
 	saved *redisv1.RedisInstanceStatus) error {
-	if equality.Semantic.DeepEqual(saved, &instance.Status) {
-		return nil
-	}
-	if err := r.Status().Update(ctx, instance); err != nil {
+	if err := updateStatus(ctx, r.Client, instance, saved, &instance.Status); err != nil {
 		return err
 	}
 	instance.Status.DeepCopyInto(saved)
@@ -515,6 +498,14 @@ func (p podsState) readyCount() int32 {
 	return int32(len(p.ready))
 }
 
+// recordPods writes what pods found to the status: the MemoryLimited
+// condition, the number of Ready instances and the phase.
+func (r *RedisInstanceReconciler) recordPods(instance *redisv1.RedisInstance, pods podsState) {
+	r.setMemoryLimitedCondition(instance, pods.memoryUnlimited)
+	instance.Status.ReadyInstances = pods.readyCount()
+	instance.Status.Phase = fmt.Sprintf("%d/%d ready", pods.readyCount(), instance.Spec.Instances)
+}
+
 // reconcilePods creates the missing Pods of the instance, labels the others
 // with their role and deletes those above spec.instances. A Pod is created
 // only on a Ready volume, one of claims.
@@ -530,7 +521,7 @@ func (r *RedisInstanceReconciler) reconcilePods(ctx context.Context, instance *r
 			return pods, err
 		}
 	}
-	if err := r.cleanupExcessPods(ctx, instance); err != nil {
+	if err := r.cleanupExcessPods(ctx, instance, podExists); err != nil {
 		return pods, err
 	}
 	pods.healthy = pods.settled == instance.Spec.Instances && len(claims) == int(instance.Spec.Instances)
@@ -629,9 +620,7 @@ func (r *RedisInstanceReconciler) reconcileStandalone(ctx context.Context, insta
 	pending = r.reconcileConfig(ctx, instance) || pending
 	pending = r.reconcileACLApplied(ctx, instance) || pending
 
-	r.setMemoryLimitedCondition(instance, pods.memoryUnlimited)
-	instance.Status.ReadyInstances = pods.readyCount()
-	instance.Status.Phase = fmt.Sprintf("%d/%d ready", pods.readyCount(), instance.Spec.Instances)
+	r.recordPods(instance, pods)
 	instance.Status.CurrentPrimary = primaryPod.Name
 	if err := r.saveStatus(ctx, instance, saved); err != nil {
 		return ctrl.Result{}, err
@@ -824,5 +813,5 @@ func (r *RedisInstanceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		// A cordoned node of a primary needs a switchover, see reconcileCordon.
 		Watches(&corev1.Node{}, handler.EnqueueRequestsFromMapFunc(r.instancesOnCordonedNode)).
 		Named("redisinstance").
-		Complete(Instrument("RedisInstance", r))
+		Complete(Instrument(kindRedisInstance, r))
 }

@@ -124,11 +124,13 @@ func (r *RedisInstanceReconciler) updatePrimary(ctx context.Context, instance *r
 // replacePod deletes the Pod of ordinal. The next reconcile creates it again
 // from the current spec, on the same volume.
 func (r *RedisInstanceReconciler) replacePod(ctx context.Context, instance *redisv1.RedisInstance, ordinal int32) error {
-	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
-		Name:      instancePodName(instance, ordinal),
-		Namespace: instance.Namespace,
-	}}
 	r.Recorder.Eventf(instance, nil, corev1.EventTypeNormal, "RollingUpdate", "DeletePod",
-		"Replacing outdated Pod %s", pod.Name)
+		"Replacing outdated Pod %s", instancePodName(instance, ordinal))
+	return r.deletePod(ctx, instance, ordinal)
+}
+
+// deletePod deletes the Pod of ordinal, if it still exists.
+func (r *RedisInstanceReconciler) deletePod(ctx context.Context, instance *redisv1.RedisInstance, ordinal int32) error {
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: instancePodName(instance, ordinal), Namespace: instance.Namespace}}
 	return client.IgnoreNotFound(r.Delete(ctx, pod))
 }

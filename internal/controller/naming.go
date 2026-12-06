@@ -7,6 +7,14 @@ import (
 	"github.com/MrPickle311/redis-operator/internal/imapi"
 )
 
+// The kinds of the operator, in references such as spec.targetRef and owner
+// references, and in metrics.
+const (
+	kindRedisInstance = "RedisInstance"
+	kindRedisCluster  = "RedisCluster"
+	kindRedisUser     = "RedisUser"
+)
+
 // Reasons shared by the conditions of the operator.
 const (
 	reasonReady    = "Ready"
@@ -51,9 +59,29 @@ const (
 	apiAccessVolume    = "kube-api-access"
 )
 
+// The suffixes of the client Services of an instance outside a RedisCluster:
+// -rw selects the primary, -ro the replicas, -r every instance.
+const (
+	serviceRW = "rw"
+	serviceRO = "ro"
+	serviceR  = "r"
+)
+
+// clientServiceNames returns the names of the client Services, in the order
+// rw, ro, r.
+func clientServiceNames(instance *redisv1.RedisInstance) []string {
+	return []string{instance.Name + "-" + serviceRW, instance.Name + "-" + serviceRO, instance.Name + "-" + serviceR}
+}
+
 // instancePodName returns the name of the Pod for the given ordinal.
 func instancePodName(instance *redisv1.RedisInstance, ordinal int32) string {
-	return fmt.Sprintf("%s-%d", instance.Name, ordinal)
+	return ordinalName(instance.Name, ordinal)
+}
+
+// ordinalName returns name with an ordinal: a Pod of an instance, or a shard
+// of a RedisCluster.
+func ordinalName(name string, ordinal int32) string {
+	return fmt.Sprintf("%s-%d", name, ordinal)
 }
 
 // headlessServiceName returns the name of the headless Service that gives

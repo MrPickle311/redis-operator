@@ -16,9 +16,18 @@ import (
 	"github.com/MrPickle311/redis-operator/internal/imapi"
 )
 
-// failoverCallTimeout bounds a call to an Instance Manager during a failover:
-// the old primary is often the one that does not answer.
-const failoverCallTimeout = 2 * time.Second
+// quickCallTimeout bounds a call to an Instance Manager that may not answer,
+// e.g. the old primary during a failover, so one Pod cannot hold up a
+// reconcile.
+const quickCallTimeout = 2 * time.Second
+
+// quickStatus returns the status of the Instance Manager at host, waiting at
+// most quickCallTimeout.
+func (r *RedisInstanceReconciler) quickStatus(ctx context.Context, host string) (imapi.InstanceStatus, error) {
+	ctx, cancel := context.WithTimeout(ctx, quickCallTimeout)
+	defer cancel()
+	return r.InstanceManager.Status(ctx, host)
+}
 
 // noCandidateRetry is how often the operator looks again for a replica to
 // promote when none can take over.
@@ -99,9 +108,7 @@ func (r *RedisInstanceReconciler) readyReplicas(ctx context.Context, instance *r
 			!isPodReady(&pod) || !pod.DeletionTimestamp.IsZero() {
 			continue
 		}
-		callCtx, cancel := context.WithTimeout(ctx, failoverCallTimeout)
-		status, err := r.InstanceManager.Status(callCtx, podFQDN(instance, ordinal))
-		cancel()
+		status, err := r.quickStatus(ctx, podFQDN(instance, ordinal))
 		if err != nil || status.Role != imapi.RoleReplica {
 			continue
 		}
@@ -175,7 +182,7 @@ func (r *RedisInstanceReconciler) continueFailover(ctx context.Context, instance
 
 	// Best effort: an old primary that still runs stops taking writes. If it
 	// cannot be reached, it fences itself, see the Instance Manager.
-	fenceCtx, cancel := context.WithTimeout(ctx, failoverCallTimeout)
+	fenceCtx, cancel := context.WithTimeout(ctx, quickCallTimeout)
 	_ = r.InstanceManager.Fence(fenceCtx, podFQDN(instance, primaryOrdinal(instance)), epoch)
 	cancel()
 

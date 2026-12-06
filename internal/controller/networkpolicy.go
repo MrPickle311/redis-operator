@@ -24,8 +24,8 @@ import (
 // operatorPodLabels are the labels of the Pods of the operator, from
 // config/manager/manager.yaml.
 var operatorPodLabels = map[string]string{
-	"control-plane":          "controller-manager",
-	"app.kubernetes.io/name": "redis-operator",
+	"control-plane": "controller-manager",
+	labelName:       "redis-operator",
 }
 
 // reconcileNetworkPolicy creates the NetworkPolicy of the instance when

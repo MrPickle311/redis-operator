@@ -104,10 +104,8 @@ func (r *RedisUserReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		r.Recorder.Eventf(&user, nil, corev1.EventTypeWarning, "RulesRejected", "Configure", condition.Message)
 	}
 	meta.SetStatusCondition(&user.Status.Conditions, condition)
-	if !equalStatus(old, &user.Status) {
-		if err := r.Status().Update(ctx, &user); err != nil {
-			return ctrl.Result{}, err
-		}
+	if err := updateStatus(ctx, r.Client, &user, old, &user.Status); err != nil {
+		return ctrl.Result{}, err
 	}
 	if condition.Status != metav1.ConditionTrue {
 		return ctrl.Result{RequeueAfter: userPollInterval}, nil
@@ -297,19 +295,6 @@ func aclApplied(instance *redisv1.RedisInstance, content []byte) bool {
 		instance.Status.ACL.Digest == imapi.ACLDigest(content)
 }
 
-func equalStatus(a, b *redisv1.RedisUserStatus) bool {
-	if a.Username != b.Username || len(a.Conditions) != len(b.Conditions) {
-		return false
-	}
-	for i := range a.Conditions {
-		x, y := a.Conditions[i], b.Conditions[i]
-		if x.Type != y.Type || x.Status != y.Status || x.Reason != y.Reason || x.Message != y.Message || x.ObservedGeneration != y.ObservedGeneration {
-			return false
-		}
-	}
-	return true
-}
-
 // usersOfInstance maps an event of a RedisInstance, e.g. a change of what
 // its instances applied, to its RedisUsers.
 func (r *RedisUserReconciler) usersOfInstance(ctx context.Context, obj client.Object) []reconcile.Request {
@@ -332,5 +317,5 @@ func (r *RedisUserReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&corev1.Secret{}).
 		Watches(&redisv1.RedisInstance{}, handler.EnqueueRequestsFromMapFunc(r.usersOfInstance)).
 		Named("redisuser").
-		Complete(Instrument("RedisUser", r))
+		Complete(Instrument(kindRedisUser, r))
 }
