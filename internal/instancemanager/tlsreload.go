@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
+	"k8s.io/apimachinery/pkg/util/wait"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 )
 
@@ -39,25 +40,18 @@ func tlsDigest() (string, error) {
 // while open ones go on.
 func watchTLS(ctx context.Context, rdb *redis.Client) {
 	last, _ := tlsDigest()
-	ticker := time.NewTicker(tlsReloadInterval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
+	wait.NonSlidingUntilWithContext(ctx, func(ctx context.Context) {
 		digest, err := tlsDigest()
 		if err != nil || digest == last {
-			continue
+			return
 		}
 		if err := reloadTLS(ctx, rdb); err != nil {
 			logf.FromContext(ctx).Error(err, "Could not load the new TLS certificate")
-			continue // the next tick tries again
+			return // the next poll tries again
 		}
 		logf.FromContext(ctx).Info("Loaded the new TLS certificate")
 		last = digest
-	}
+	}, tlsReloadInterval)
 }
 
 // reloadTLS sets every TLS file option in one CONFIG SET, which Redis applies

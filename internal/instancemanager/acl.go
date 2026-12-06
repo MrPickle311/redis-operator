@@ -6,12 +6,12 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/redis/go-redis/v9"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -95,20 +95,13 @@ type aclSync struct {
 }
 
 func (a *aclSync) run(ctx context.Context) {
-	ticker := time.NewTicker(instancePollInterval)
-	defer ticker.Stop()
 	polls := 0
-	for {
+	wait.NonSlidingUntilWithContext(ctx, func(ctx context.Context) {
 		if err := a.step(ctx, polls%aclResyncEvery == 0); err != nil {
 			logf.FromContext(ctx).Error(err, "Could not sync the users of Redis")
 		}
 		polls++
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
-	}
+	}, instancePollInterval)
 }
 
 // step applies the Secret when it changed, or always with full.

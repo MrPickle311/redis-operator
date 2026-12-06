@@ -6,6 +6,7 @@ import (
 
 	"github.com/redis/go-redis/v9"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -74,20 +75,15 @@ type selfFencing struct {
 	fencedAt time.Time
 }
 
-// run reads the RedisInstance every instancePollInterval until ctx ends.
+// run reads the RedisInstance every instancePollInterval until ctx ends. Not
+// at once: Redis starts after it, and the RedisInstance was just read.
 func (s *selfFencing) run(ctx context.Context) {
-	ticker := time.NewTicker(instancePollInterval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			if err := s.step(ctx); err != nil {
-				logf.FromContext(ctx).Error(err, "Could not check the role of this instance")
-			}
+	_ = wait.PollUntilContextCancel(ctx, instancePollInterval, false, func(ctx context.Context) (bool, error) {
+		if err := s.step(ctx); err != nil {
+			logf.FromContext(ctx).Error(err, "Could not check the role of this instance")
 		}
-	}
+		return false, nil // until ctx ends
+	})
 }
 
 func (s *selfFencing) step(ctx context.Context) error {

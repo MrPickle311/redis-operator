@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
+	"k8s.io/apimachinery/pkg/util/wait"
 
 	"github.com/MrPickle311/redis-operator/internal/imapi"
 )
@@ -101,16 +102,9 @@ func (r *readiness) check(ctx context.Context) error {
 // up: a primary that dies right after the sync, e.g. after a switchover, must
 // still leave a Ready replica to fail over to.
 func (r *readiness) watch(ctx context.Context) {
-	ticker := time.NewTicker(time.Second)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			_ = r.check(ctx) // the error is for the kubelet
-		}
-	}
+	wait.NonSlidingUntilWithContext(ctx, func(ctx context.Context) {
+		_ = r.check(ctx) // the error is for the kubelet
+	}, time.Second)
 }
 
 // initialSyncDone reports whether a replica is connected to its primary and

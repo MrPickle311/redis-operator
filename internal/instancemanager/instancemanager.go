@@ -15,6 +15,7 @@ import (
 
 	"github.com/redis/go-redis/v9"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -119,16 +120,12 @@ func RunInstance(ctx context.Context, c client.Reader, opts imapi.Options) error
 // lets the Pod become Ready, so no client sees the defaults of Redis. Options
 // Redis refuses are left to the operator, which reports them.
 func configureOnStart(ctx context.Context, rdb *redis.Client, config imapi.ConfigRequest, limit int64, ready *readiness) {
-	for {
-		if _, err := applyConfig(ctx, rdb, config, limit, aofDir); err == nil {
-			ready.configured.Store(true)
-			return
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(time.Second):
-		}
+	err := wait.PollUntilContextCancel(ctx, time.Second, true, func(ctx context.Context) (bool, error) {
+		_, err := applyConfig(ctx, rdb, config, limit, aofDir)
+		return err == nil, nil
+	})
+	if err == nil {
+		ready.configured.Store(true)
 	}
 }
 
