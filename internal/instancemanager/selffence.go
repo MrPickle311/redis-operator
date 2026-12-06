@@ -121,12 +121,12 @@ func (s *selfFencing) step(ctx context.Context) error {
 			s.fencedAt = time.Now()
 		}
 		s.fenced = true
-		return fence(ctx, s.rdb)
+		return s.guard.do(func() error { return fence(ctx, s.rdb) })
 	case selfUnfence:
 		logf.FromContext(ctx).Info("Lifting the fence: the API server is back and this instance is still the primary")
 		s.logFence(ctx, "lifted", "the API server was out of reach")
 		s.fenced = false
-		return s.rdb.Do(ctx, "CLIENT", "UNPAUSE").Err()
+		return s.guard.do(func() error { return s.rdb.Do(ctx, "CLIENT", "UNPAUSE").Err() })
 	}
 	return nil
 }

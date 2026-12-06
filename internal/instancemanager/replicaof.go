@@ -30,8 +30,10 @@ var errStaleEpoch = errors.New("stale epoch")
 // Manager has read its RedisInstance, so it cannot tell whose epoch it is.
 var errInstanceUnknown = errors.New("the Instance Manager has not read its RedisInstance yet")
 
-// epochGuard runs the commands of the operator one at a time and only for the
-// highest epoch it has seen.
+// epochGuard runs every change to Redis one at a time: the commands of the
+// operator, only for the highest epoch it has seen, with run, and the rest,
+// e.g. the configuration or the users, with do. Each reads the state of Redis
+// before it acts, so none may change it meanwhile.
 type epochGuard struct {
 	mu   sync.Mutex
 	path string
@@ -67,6 +69,13 @@ func (g *epochGuard) run(epoch int64, command func() error) error {
 			return err
 		}
 	}
+	return command()
+}
+
+// do runs command, which takes no epoch, one at a time with the others.
+func (g *epochGuard) do(command func() error) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
 	return command()
 }
 

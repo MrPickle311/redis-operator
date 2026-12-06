@@ -216,7 +216,7 @@ func TestConfigureOnStartMakesThePodReady(t *testing.T) {
 		t.Fatalf("check() = %v before the configuration, want errNotConfigured", err)
 	}
 	config := imapi.ConfigRequest{Persistence: redisv1.PersistenceAOF, MaxmemoryPolicy: "volatile-lru", MaxmemoryRatio: 50}
-	configureOnStart(ctx, rdb, config, 1<<30, ready)
+	configureOnStart(ctx, rdb, &epochGuard{}, config, 1<<30, ready)
 	if err := ready.check(ctx); err != nil {
 		t.Errorf("check() = %v after the configuration, want ready", err)
 	}

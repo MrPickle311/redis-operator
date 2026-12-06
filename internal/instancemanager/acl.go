@@ -91,6 +91,7 @@ type aclSync struct {
 	c     client.Reader
 	key   types.NamespacedName // of the Secret
 	rdb   *redis.Client
+	guard *epochGuard
 	ready *readiness
 }
 
@@ -122,7 +123,11 @@ func (a *aclSync) step(ctx context.Context, full bool) error {
 	if err != nil {
 		return err
 	}
-	rejected, err := syncACL(ctx, a.rdb, users)
+	var rejected map[string]string
+	err = a.guard.do(func() (err error) {
+		rejected, err = syncACL(ctx, a.rdb, users)
+		return err
+	})
 	if err != nil {
 		return err
 	}

@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 
 	"github.com/redis/go-redis/v9"
 	corev1 "k8s.io/api/core/v1"
@@ -63,7 +62,6 @@ func apiHandler(rdb *redis.Client, guard *epochGuard, ready *readiness) http.Han
 	})
 
 	// No epoch: the configuration does not depend on which Pod is the primary.
-	var configMu sync.Mutex
 	mux.HandleFunc("POST "+imapi.PathConfig, func(w http.ResponseWriter, r *http.Request) {
 		req, ok := decode(w, r, "expected a JSON body with persistence, maxmemoryPolicy and maxmemoryRatio",
 			func(req imapi.ConfigRequest) bool {
@@ -73,16 +71,17 @@ func apiHandler(rdb *redis.Client, guard *epochGuard, ready *readiness) http.Han
 		if !ok {
 			return
 		}
-		configMu.Lock()
-		defer configMu.Unlock()
 		var resp imapi.ConfigResponse
-		limit, err := memoryLimit(cgroupMemoryMax)
-		if err == nil {
-			resp, err = applyConfig(r.Context(), rdb, req, limit, aofDir)
-		}
+		err := guard.do(func() error {
+			limit, err := memoryLimit(cgroupMemoryMax)
+			if err == nil {
+				resp, err = applyConfig(r.Context(), rdb, req, limit, aofDir)
+			}
+			return err
+		})
 		writeResult(w, resp, err)
 	})
-	clusterHandlers(mux, rdb)
+	clusterHandlers(mux, rdb, guard)
 	return mux
 }
 

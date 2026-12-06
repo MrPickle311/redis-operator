@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -180,7 +179,7 @@ func infoValue(info, field string) string {
 // clusterHandlers serves the commands the operator builds and repairs a Redis
 // Cluster with. Each one is idempotent and returns whether it changed
 // anything; Redis refuses them outside cluster mode.
-func clusterHandlers(mux *http.ServeMux, rdb *redis.Client) {
+func clusterHandlers(mux *http.ServeMux, rdb *redis.Client, guard *epochGuard) {
 	commands := map[imapi.ClusterCommand]func(context.Context, *redis.Client, imapi.ClusterRequest) (bool, error){
 		imapi.ClusterMeet:      clusterMeet,
 		imapi.ClusterAddSlots:  clusterAddSlots,
@@ -190,17 +189,17 @@ func clusterHandlers(mux *http.ServeMux, rdb *redis.Client) {
 		imapi.ClusterImporting: clusterImporting,
 		imapi.ClusterSetNode:   clusterSetNode,
 	}
-	// One at a time: each reads the state of the node before it acts.
-	var mu sync.Mutex
 	serve := func(name imapi.ClusterCommand, command func(context.Context, imapi.ClusterRequest) (any, error)) {
 		mux.HandleFunc("POST "+name.Path(), func(w http.ResponseWriter, r *http.Request) {
 			req, ok := decode[imapi.ClusterRequest](w, r, "expected a JSON body", nil)
 			if !ok {
 				return
 			}
-			mu.Lock()
-			defer mu.Unlock()
-			response, err := command(r.Context(), req)
+			var response any
+			err := guard.do(func() (err error) {
+				response, err = command(r.Context(), req)
+				return err
+			})
 			writeResult(w, response, err)
 		})
 	}

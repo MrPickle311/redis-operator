@@ -1,14 +1,18 @@
 package instancemanager
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/redis/go-redis/v9"
+
+	"github.com/MrPickle311/redis-operator/internal/imapi"
 )
 
 func TestEpochGuardRejectsAnOlderEpoch(t *testing.T) {
@@ -136,6 +140,32 @@ func TestFenceAndPromoteAPIsRejectBadRequests(t *testing.T) {
 }
 
 // deadRedis returns a client of a redis-server that is down: nothing listens on port 1.
+// TestGuardRunsEveryChangeAlone checks that the configuration and the cluster
+// commands wait for a command of the operator, as every change to Redis
+// reads its state before it acts. Redis is down, so a request that does not
+// wait answers at once.
+func TestGuardRunsEveryChangeAlone(t *testing.T) {
+	guard := &epochGuard{path: filepath.Join(t.TempDir(), "epoch"), uid: testUID}
+	srv := httptest.NewServer(apiHandler(deadRedis(t), guard, &readiness{}))
+	defer srv.Close()
+
+	guard.mu.Lock() // a command of the operator is running
+	defer guard.mu.Unlock()
+	for path, body := range map[string]string{
+		imapi.PathConfig:             `{"persistence":"aof","maxmemoryPolicy":"noeviction","maxmemoryRatio":50}`,
+		imapi.ClusterAddSlots.Path(): `{}`,
+	} {
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+path, strings.NewReader(body))
+		resp, err := http.DefaultClient.Do(req)
+		cancel()
+		if err == nil {
+			_ = resp.Body.Close()
+			t.Errorf("POST %s = %d while a command ran, want it to wait", path, resp.StatusCode)
+		}
+	}
+}
+
 func deadRedis(t *testing.T) *redis.Client {
 	rdb := redis.NewClient(&redis.Options{Addr: "127.0.0.1:1", MaxRetries: -1})
 	t.Cleanup(func() { _ = rdb.Close() })

@@ -46,8 +46,8 @@ func RunInstance(ctx context.Context, c client.Reader, opts imapi.Options) error
 
 	ready := &readiness{rdb: rdb}
 	go ready.watch(ctx)
-	// One guard for the commands of the operator and the ones the Instance
-	// Manager takes on its own, so they run one at a time.
+	// One guard for every change to Redis, of the operator or of the Instance
+	// Manager on its own, so they run one at a time.
 	guard := &epochGuard{path: epochPath}
 	// Before waiting for the primary: the liveness probe must answer meanwhile.
 	probes := &http.Server{
@@ -91,7 +91,7 @@ func RunInstance(ctx context.Context, c client.Reader, opts imapi.Options) error
 	if err := os.WriteFile(redisConfPath, []byte(conf), 0o600); err != nil {
 		return err
 	}
-	go configureOnStart(ctx, rdb, config, limit, ready)
+	go configureOnStart(ctx, rdb, guard, config, limit, ready)
 	self := &selfFencing{
 		client: c,
 		key:    client.ObjectKeyFromObject(instance),
@@ -110,6 +110,7 @@ func RunInstance(ctx context.Context, c client.Reader, opts imapi.Options) error
 		c:     c,
 		key:   types.NamespacedName{Namespace: opts.Namespace, Name: imapi.ACLSecretName(opts.Instance)},
 		rdb:   rdb,
+		guard: guard,
 		ready: ready,
 	}
 	go users.run(ctx)
@@ -119,9 +120,12 @@ func RunInstance(ctx context.Context, c client.Reader, opts imapi.Options) error
 // configureOnStart applies config once redis-server answers, and only then
 // lets the Pod become Ready, so no client sees the defaults of Redis. Options
 // Redis refuses are left to the operator, which reports them.
-func configureOnStart(ctx context.Context, rdb *redis.Client, config imapi.ConfigRequest, limit int64, ready *readiness) {
+func configureOnStart(ctx context.Context, rdb *redis.Client, guard *epochGuard, config imapi.ConfigRequest, limit int64, ready *readiness) {
 	err := wait.PollUntilContextCancel(ctx, time.Second, true, func(ctx context.Context) (bool, error) {
-		_, err := applyConfig(ctx, rdb, config, limit, aofDir)
+		err := guard.do(func() error {
+			_, err := applyConfig(ctx, rdb, config, limit, aofDir)
+			return err
+		})
 		return err == nil, nil
 	})
 	if err == nil {
