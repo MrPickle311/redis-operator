@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 )
 
 // tlsReloadInterval is how often the Instance Manager looks for a new
@@ -51,10 +52,10 @@ func watchTLS(ctx context.Context, rdb *redis.Client) {
 			continue
 		}
 		if err := reloadTLS(ctx, rdb); err != nil {
-			fmt.Fprintln(os.Stderr, "Could not load the new TLS certificate:", err)
+			logf.FromContext(ctx).Error(err, "Could not load the new TLS certificate")
 			continue // the next tick tries again
 		}
-		fmt.Fprintln(os.Stderr, "Loaded the new TLS certificate")
+		logf.FromContext(ctx).Info("Loaded the new TLS certificate")
 		last = digest
 	}
 }

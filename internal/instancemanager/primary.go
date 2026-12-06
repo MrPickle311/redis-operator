@@ -2,12 +2,11 @@ package instancemanager
 
 import (
 	"context"
-	"fmt"
-	"os"
 
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	redisv1 "github.com/MrPickle311/redis-operator/api/v1"
 )
@@ -20,7 +19,7 @@ func waitForInstance(ctx context.Context, c client.Reader, key types.NamespacedN
 	err := wait.PollUntilContextCancel(ctx, instancePollInterval, true, func(ctx context.Context) (bool, error) {
 		if err := c.Get(ctx, key, &instance); err != nil {
 			// The API server may be unreachable for a moment: try again.
-			fmt.Fprintln(os.Stderr, "Could not read RedisInstance:", err)
+			logf.FromContext(ctx).Info("Could not read RedisInstance", "reason", err.Error())
 			return false, nil
 		}
 		return cluster || instance.Status.CurrentPrimary != "", nil

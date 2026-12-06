@@ -1,15 +1,17 @@
 package instancemanager
 
 import (
-	"io"
-	"os"
+	"bytes"
+	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
 
-	"k8s.io/apimachinery/pkg/types"
-
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
 	redisv1 "github.com/MrPickle311/redis-operator/api/v1"
 )
@@ -61,19 +63,25 @@ func TestDecideSelfAction(t *testing.T) {
 }
 
 func TestLogFence(t *testing.T) {
-	r, w, _ := os.Pipe()
-	stderr := os.Stderr
-	os.Stderr = w
-	s := &selfFencing{key: types.NamespacedName{Namespace: "play", Name: "cache"}, pod: "cache-0", fencedAt: time.Now().Add(-time.Second)}
-	s.logFence("lifted", "the API server was out of reach")
-	os.Stderr = stderr
-	_ = w.Close()
-	out, _ := io.ReadAll(r)
-	// The dashboards find the lines of an instance by this object, as in the log of the operator.
-	for _, want := range []string{"\tINFO\tFinished self-fence\t", `"RedisInstance":{"name":"cache","namespace":"play"}`,
-		`"kind":"self-fence"`, `"outcome":"lifted"`, `"to":"cache-0"`} {
-		if !strings.Contains(string(out), want) {
-			t.Errorf("%q missing in %s", want, out)
+	var out bytes.Buffer
+	key := types.NamespacedName{Namespace: "play", Name: "cache"}
+	ctx := withInstance(logf.IntoContext(context.Background(), zap.New(zap.UseDevMode(true), zap.WriteTo(&out))), key)
+	s := &selfFencing{key: key, pod: "cache-0", fencedAt: time.Now().Add(-time.Second)}
+	s.logFence(ctx, "lifted", "the API server was out of reach")
+
+	// Read the line as the dashboards do: the instance anywhere in it, and
+	// the fields from the JSON after the last tab.
+	line := strings.TrimSpace(out.String())
+	if !strings.Contains(line, "\tFinished self-fence\t") || !strings.Contains(line, `{"name":"cache","namespace":"play"}`) {
+		t.Fatalf("line %q lacks the message or the instance", line)
+	}
+	var fields map[string]any
+	if err := json.Unmarshal([]byte(line[strings.LastIndex(line, "\t")+1:]), &fields); err != nil {
+		t.Fatalf("no JSON after the last tab of %q: %v", line, err)
+	}
+	for key, want := range map[string]any{"kind": "self-fence", "outcome": "lifted", "to": "cache-0"} {
+		if fields[key] != want {
+			t.Errorf("%s = %v, want %v", key, fields[key], want)
 		}
 	}
 }

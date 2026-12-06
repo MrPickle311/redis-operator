@@ -2,14 +2,12 @@ package instancemanager
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
-	"os"
 	"time"
 
 	"github.com/redis/go-redis/v9"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	redisv1 "github.com/MrPickle311/redis-operator/api/v1"
 	"github.com/MrPickle311/redis-operator/internal/imapi"
@@ -86,7 +84,7 @@ func (s *selfFencing) run(ctx context.Context) {
 			return
 		case <-ticker.C:
 			if err := s.step(ctx); err != nil {
-				fmt.Fprintln(os.Stderr, "Could not check the role of this instance:", err)
+				logf.FromContext(ctx).Error(err, "Could not check the role of this instance")
 			}
 		}
 	}
@@ -95,7 +93,7 @@ func (s *selfFencing) run(ctx context.Context) {
 func (s *selfFencing) step(ctx context.Context) error {
 	instance, err := s.read(ctx)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "Could not read RedisInstance:", err)
+		logf.FromContext(ctx).Info("Could not read RedisInstance", "reason", err.Error())
 		instance = nil
 	} else {
 		s.last, s.lastRead = instance, time.Now()
@@ -106,7 +104,7 @@ func (s *selfFencing) step(ctx context.Context) error {
 	}
 	if status.Role != imapi.RoleMaster {
 		if s.fenced {
-			s.logFence("demoted", "another Pod became the primary meanwhile")
+			s.logFence(ctx, "demoted", "another Pod became the primary meanwhile")
 		}
 		s.fenced = false // the demotion lifted the pause
 	}
@@ -114,7 +112,7 @@ func (s *selfFencing) step(ctx context.Context) error {
 	switch decideSelfAction(instance, s.last, time.Since(s.lastRead), status.Role, s.pod, s.fenced) {
 	case selfDemote:
 		primary := instance.Status.CurrentPrimary
-		fmt.Fprintln(os.Stderr, "Demoting this instance: the primary is", primary)
+		logf.FromContext(ctx).Info("Demoting this instance", "primary", primary)
 		host := imapi.PodFQDN(primary, s.key.Name, s.key.Namespace)
 		// The epoch of the status: a later command of the operator still runs.
 		return s.guard.run(instance.Status.PrimaryEpoch, func() error {
@@ -123,14 +121,14 @@ func (s *selfFencing) step(ctx context.Context) error {
 		})
 	case selfFence:
 		if !s.fenced {
-			fmt.Fprintln(os.Stderr, "Fencing this primary: the API server has been out of reach since", s.lastRead)
+			logf.FromContext(ctx).Info("Fencing this primary: the API server is out of reach", "since", s.lastRead)
 			s.fencedAt = time.Now()
 		}
 		s.fenced = true
 		return fence(ctx, s.rdb)
 	case selfUnfence:
-		fmt.Fprintln(os.Stderr, "Lifting the fence: the API server is back and this instance is still the primary")
-		s.logFence("lifted", "the API server was out of reach")
+		logf.FromContext(ctx).Info("Lifting the fence: the API server is back and this instance is still the primary")
+		s.logFence(ctx, "lifted", "the API server was out of reach")
 		s.fenced = false
 		return s.rdb.Do(ctx, "CLIENT", "UNPAUSE").Err()
 	}
@@ -148,24 +146,12 @@ func (s *selfFencing) read(ctx context.Context) (*redisv1.RedisInstance, error) 
 	return &instance, nil
 }
 
-// logFence ends a fence of this primary with a line like the "Finished <kind>"
-// of the operator, so the dashboards list it with the operations of the
-// instance: when it took no writes, and why it ended.
-func (s *selfFencing) logFence(outcome, reason string) {
+// logFence ends a fence of this primary with a "Finished <kind>" line like
+// those of the operator, so the dashboards list it with the operations of
+// the instance: when it took no writes, and why it ended.
+func (s *selfFencing) logFence(ctx context.Context, outcome, reason string) {
 	end := time.Now()
-	type object struct {
-		Name      string `json:"name"`
-		Namespace string `json:"namespace"`
-	}
-	fields, _ := json.Marshal(struct {
-		Instance   object `json:"RedisInstance"`
-		Kind       string `json:"kind"`
-		Outcome    string `json:"outcome"`
-		To         string `json:"to"`
-		Reason     string `json:"reason"`
-		StartMs    int64  `json:"startMs"`
-		EndMs      int64  `json:"endMs"`
-		DurationMs int64  `json:"durationMs"`
-	}{object{s.key.Name, s.key.Namespace}, "self-fence", outcome, s.pod, reason, s.fencedAt.UnixMilli(), end.UnixMilli(), end.Sub(s.fencedAt).Milliseconds()})
-	fmt.Fprintf(os.Stderr, "%s\tINFO\tFinished self-fence\t%s\n", end.UTC().Format(time.RFC3339Nano), fields)
+	logf.FromContext(ctx).Info("Finished self-fence", "kind", "self-fence", "outcome", outcome, "to", s.pod,
+		"reason", reason, "startMs", s.fencedAt.UnixMilli(), "endMs", end.UnixMilli(),
+		"durationMs", end.Sub(s.fencedAt).Milliseconds())
 }

@@ -69,6 +69,7 @@ func main() {
 		case imapi.CommandBootstrap:
 			exitOnError(instancemanager.CopySelf(os.Args[2]))
 		case imapi.CommandInstance:
+			ctrl.SetLogger(zap.New(zap.UseDevMode(true)))
 			// The Downward API sets both variables in the Pod spec.
 			opts := imapi.Options{PodName: os.Getenv(imapi.EnvPodName), Namespace: os.Getenv(imapi.EnvPodNamespace)}
 			flags := flag.NewFlagSet(imapi.CommandInstance+" "+imapi.CommandRun, flag.ExitOnError)

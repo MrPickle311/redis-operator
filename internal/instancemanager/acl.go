@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 	"time"
@@ -14,6 +13,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/MrPickle311/redis-operator/internal/imapi"
 )
@@ -100,7 +100,7 @@ func (a *aclSync) run(ctx context.Context) {
 	polls := 0
 	for {
 		if err := a.step(ctx, polls%aclResyncEvery == 0); err != nil {
-			fmt.Fprintln(os.Stderr, "Could not sync the users of Redis:", err)
+			logf.FromContext(ctx).Error(err, "Could not sync the users of Redis")
 		}
 		polls++
 		select {

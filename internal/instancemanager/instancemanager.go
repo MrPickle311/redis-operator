@@ -4,7 +4,6 @@ import (
 	"context"
 	_ "embed"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -15,11 +14,11 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
-
-	"github.com/MrPickle311/redis-operator/internal/imapi"
-
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
+
+	"github.com/MrPickle311/redis-operator/internal/imapi"
 )
 
 // shutdownTimeout is how long redis-server may take to stop after SIGTERM
@@ -29,6 +28,7 @@ const shutdownTimeout = 30 * time.Second
 // RunInstance runs redis-server and serves the probes until redis-server exits.
 // It reads the current primary of the instance from c.
 func RunInstance(ctx context.Context, c client.Reader, opts imapi.Options) error {
+	ctx = withInstance(ctx, types.NamespacedName{Namespace: opts.Namespace, Name: opts.Instance})
 	auth, err := readInternalAuth(imapi.InternalAuthDir)
 	if err != nil {
 		return err
@@ -61,7 +61,7 @@ func RunInstance(ctx context.Context, c client.Reader, opts imapi.Options) error
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	for _, server := range []*http.Server{probes, status} {
-		serve(server)
+		serve(ctx, server)
 		defer func() { _ = server.Close() }()
 	}
 
@@ -132,8 +132,19 @@ func configureOnStart(ctx context.Context, rdb *redis.Client, config imapi.Confi
 	}
 }
 
+// withInstance returns ctx with a logger that names the RedisInstance as the
+// operator does, {"name":...,"namespace":...}, which the dashboards find the
+// lines of an instance by.
+func withInstance(ctx context.Context, key types.NamespacedName) context.Context {
+	type object struct {
+		Name      string `json:"name"`
+		Namespace string `json:"namespace"`
+	}
+	return logf.IntoContext(ctx, logf.FromContext(ctx).WithValues("RedisInstance", object{key.Name, key.Namespace}))
+}
+
 // serve runs the server in the background, over TLS when it has a TLSConfig.
-func serve(server *http.Server) {
+func serve(ctx context.Context, server *http.Server) {
 	go func() {
 		var err error
 		if server.TLSConfig != nil {
@@ -142,7 +153,7 @@ func serve(server *http.Server) {
 			err = server.ListenAndServe()
 		}
 		if !errors.Is(err, http.ErrServerClosed) {
-			fmt.Fprintln(os.Stderr, "server on", server.Addr, "stopped:", err)
+			logf.FromContext(ctx).Error(err, "Server stopped", "address", server.Addr)
 		}
 	}()
 }
