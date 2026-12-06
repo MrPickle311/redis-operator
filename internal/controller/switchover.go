@@ -182,7 +182,7 @@ func (r *RedisInstanceReconciler) failSwitchover(instance *redisv1.RedisInstance
 	r.setSwitchoverCondition(instance, metav1.ConditionFalse, reasonFailed, message)
 	return func(ctx context.Context) {
 		logFailed(ctx)
-		eventSwitchoverFailed.emit(r.Recorder, instance, message)
+		eventSwitchoverFailed.emit(r.Recorder, instance, "%s", message)
 	}
 }
 

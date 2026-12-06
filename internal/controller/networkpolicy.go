@@ -95,9 +95,7 @@ func (r *RedisInstanceReconciler) setNetworkPolicyCondition(instance *redisv1.Re
 	}
 	message := fmt.Sprintf("The NetworkPolicies %s also select the instances and still apply, so more than "+
 		"spec.networkPolicy.allowFrom may reach them; remove them", strings.Join(foreign, ", "))
-	if conditionChanged(instance.Status.Conditions, redisv1.ConditionNetworkPolicyReady, message) {
-		eventForeignNetworkPolicy.emit(r.Recorder, instance, message)
-	}
+	eventForeignNetworkPolicy.emitOnChange(r.Recorder, instance, instance.Status.Conditions, redisv1.ConditionNetworkPolicyReady, message)
 	setInstanceCondition(instance, redisv1.ConditionNetworkPolicyReady, metav1.ConditionFalse, "ForeignPolicy", message)
 }
 

@@ -2,7 +2,6 @@ package controller
 
 import (
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	redisv1 "github.com/MrPickle311/redis-operator/api/v1"
@@ -30,8 +29,6 @@ func (r *RedisInstanceReconciler) setMemoryLimitedCondition(instance *redisv1.Re
 	}
 	message := "The redis container has no memory limit, so Redis runs without maxmemory " +
 		"and may be OOMKilled; set spec.resources.limits.memory"
-	if !meta.IsStatusConditionFalse(instance.Status.Conditions, redisv1.ConditionMemoryLimited) {
-		eventMemoryLimitMissing.emit(r.Recorder, instance, message)
-	}
+	eventMemoryLimitMissing.emitOnChange(r.Recorder, instance, instance.Status.Conditions, redisv1.ConditionMemoryLimited, message)
 	setInstanceCondition(instance, redisv1.ConditionMemoryLimited, metav1.ConditionFalse, "MemoryLimitMissing", message)
 }

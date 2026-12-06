@@ -73,7 +73,7 @@ func (r *RedisInstanceReconciler) setParametersCondition(instance *redisv1.Redis
 	}
 	message := "Redis refused " + refusals(rejected)
 	if !meta.IsStatusConditionFalse(instance.Status.Conditions, redisv1.ConditionParametersApplied) {
-		eventParametersRejected.emit(r.Recorder, instance, message)
+		eventParametersRejected.emit(r.Recorder, instance, "%s", message)
 	}
 	setInstanceCondition(instance, redisv1.ConditionParametersApplied, metav1.ConditionFalse, reasonRejected, message)
 }

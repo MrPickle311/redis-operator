@@ -99,9 +99,8 @@ func (r *RedisUserReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	}
 	// Redis keeps the previous rules of a user it refused, or has no such
 	// user at all, so say it once where people look, not only in the status.
-	if previous := meta.FindStatusCondition(user.Status.Conditions, redisv1.ConditionReady); condition.Reason == reasonRejected &&
-		(previous == nil || previous.Reason != reasonRejected || previous.Message != condition.Message) {
-		eventRulesRejected.emit(r.Recorder, &user, condition.Message)
+	if condition.Reason == reasonRejected {
+		eventRulesRejected.emitOnChange(r.Recorder, &user, user.Status.Conditions, redisv1.ConditionReady, condition.Message)
 	}
 	meta.SetStatusCondition(&user.Status.Conditions, condition)
 	if err := updateStatus(ctx, r.Client, &user, old, &user.Status); err != nil {

@@ -2,6 +2,7 @@ package controller
 
 import (
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/events"
 )
@@ -14,6 +15,16 @@ type event struct {
 // emit records e about obj, with a note from format and args.
 func (e event) emit(rec events.EventRecorder, obj runtime.Object, format string, args ...any) {
 	rec.Eventf(obj, nil, e.eventType, e.reason, e.action, format, args...)
+}
+
+// emitOnChange emits e with message when the condition is about to get
+// that message, so a problem that lasts is told once, not on every
+// reconcile. The message is the note as it is, never a format.
+func (e event) emitOnChange(rec events.EventRecorder, obj runtime.Object, conditions []metav1.Condition,
+	conditionType, message string) {
+	if conditionChanged(conditions, conditionType, message) {
+		e.emit(rec, obj, "%s", message)
+	}
 }
 
 // The Events of the operator. Users, alerts and the e2e tests match their
