@@ -17,6 +17,7 @@ limitations under the License.
 package main
 
 import (
+	"context"
 	"crypto/tls"
 	"flag"
 	"fmt"
@@ -44,6 +45,7 @@ import (
 	"github.com/MrPickle311/redis-operator/internal/imapi"
 	"github.com/MrPickle311/redis-operator/internal/imclient"
 	"github.com/MrPickle311/redis-operator/internal/instancemanager"
+	"github.com/MrPickle311/redis-operator/internal/pki"
 	webhookv1 "github.com/MrPickle311/redis-operator/internal/webhook/v1"
 	// +kubebuilder:scaffold:imports
 )
@@ -65,22 +67,7 @@ func main() {
 
 	// The same binary also runs inside every Redis Pod; see buildRedisPod.
 	if len(os.Args) > 1 {
-		switch os.Args[1] {
-		case imapi.CommandBootstrap:
-			exitOnError(instancemanager.CopySelf(os.Args[2]))
-		case imapi.CommandInstance:
-			ctrl.SetLogger(zap.New(zap.UseDevMode(true)))
-			// The Downward API sets both variables in the Pod spec.
-			opts := imapi.Options{PodName: os.Getenv(imapi.EnvPodName), Namespace: os.Getenv(imapi.EnvPodNamespace)}
-			flags := flag.NewFlagSet(imapi.CommandInstance+" "+imapi.CommandRun, flag.ExitOnError)
-			opts.BindFlags(flags)
-			_ = flags.Parse(os.Args[3:])
-			c, err := client.New(ctrl.GetConfigOrDie(), client.Options{Scheme: scheme})
-			if err == nil {
-				err = instancemanager.RunInstance(ctrl.SetupSignalHandler(), c, opts)
-			}
-			exitOnError(err)
-		}
+		runSubcommand(os.Args[1], os.Args[2:])
 	}
 
 	operatorImage := os.Getenv("OPERATOR_IMAGE")
@@ -218,6 +205,36 @@ func main() {
 		os.Exit(1)
 	}
 
+	setupControllers(ctx, mgr, directClient, ca, operatorImage, operatorNamespace)
+
+	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
+		setupLog.Error(err, "Failed to set up health check")
+		os.Exit(1)
+	}
+	if err := mgr.AddReadyzCheck("readyz", healthz.Ping); err != nil {
+		setupLog.Error(err, "Failed to set up ready check")
+		os.Exit(1)
+	}
+	// Ready only once the webhook server serves: the Service sends the API
+	// server nowhere else.
+	if os.Getenv("ENABLE_WEBHOOKS") != "false" {
+		if err := mgr.AddReadyzCheck("webhook", mgr.GetWebhookServer().StartedChecker()); err != nil {
+			setupLog.Error(err, "Failed to set up webhook ready check")
+			os.Exit(1)
+		}
+	}
+
+	setupLog.Info("Starting manager")
+	if err := mgr.Start(ctx); err != nil {
+		setupLog.Error(err, "Failed to run manager")
+		os.Exit(1)
+	}
+}
+
+// setupControllers registers the controllers and the webhooks of the
+// operator with mgr, and exits when one fails.
+func setupControllers(ctx context.Context, mgr ctrl.Manager, directClient client.Client, ca pki.KeyPair,
+	operatorImage, operatorNamespace string) {
 	// Status of every RedisInstance and RedisCluster as metrics, see docs/architecture.md#monitoring.
 	metrics.Registry.MustRegister(controller.StatusCollector{Reader: mgr.GetClient()})
 
@@ -271,28 +288,26 @@ func main() {
 		os.Exit(1)
 	}
 	// +kubebuilder:scaffold:builder
+}
 
-	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
-		setupLog.Error(err, "Failed to set up health check")
-		os.Exit(1)
-	}
-	if err := mgr.AddReadyzCheck("readyz", healthz.Ping); err != nil {
-		setupLog.Error(err, "Failed to set up ready check")
-		os.Exit(1)
-	}
-	// Ready only once the webhook server serves: the Service sends the API
-	// server nowhere else.
-	if os.Getenv("ENABLE_WEBHOOKS") != "false" {
-		if err := mgr.AddReadyzCheck("webhook", mgr.GetWebhookServer().StartedChecker()); err != nil {
-			setupLog.Error(err, "Failed to set up webhook ready check")
-			os.Exit(1)
+// runSubcommand runs a subcommand of the Instance Manager and exits, or
+// returns for any other name.
+func runSubcommand(name string, args []string) {
+	switch name {
+	case imapi.CommandBootstrap:
+		exitOnError(instancemanager.CopySelf(args[0]))
+	case imapi.CommandInstance:
+		ctrl.SetLogger(zap.New(zap.UseDevMode(true)))
+		// The Downward API sets both variables in the Pod spec.
+		opts := imapi.Options{PodName: os.Getenv(imapi.EnvPodName), Namespace: os.Getenv(imapi.EnvPodNamespace)}
+		flags := flag.NewFlagSet(imapi.CommandInstance+" "+imapi.CommandRun, flag.ExitOnError)
+		opts.BindFlags(flags)
+		_ = flags.Parse(args[1:])
+		c, err := client.New(ctrl.GetConfigOrDie(), client.Options{Scheme: scheme})
+		if err == nil {
+			err = instancemanager.RunInstance(ctrl.SetupSignalHandler(), c, opts)
 		}
-	}
-
-	setupLog.Info("Starting manager")
-	if err := mgr.Start(ctx); err != nil {
-		setupLog.Error(err, "Failed to run manager")
-		os.Exit(1)
+		exitOnError(err)
 	}
 }
 
