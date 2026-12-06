@@ -26,7 +26,17 @@ import (
 // operator approved this primary.
 func apiHandler(rdb *redis.Client, guard *epochGuard, ready *readiness) http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET "+imapi.PathStatus, func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET "+imapi.PathStatus, statusHandler(rdb, ready))
+	epochHandlers(mux, rdb, guard, ready)
+	mux.HandleFunc("POST "+imapi.PathConfig, configHandler(rdb, guard))
+	clusterHandlers(mux, rdb, guard)
+	return mux
+}
+
+// statusHandler answers the status of Redis, with whether this primary waits
+// for the approval of the operator and which users it has.
+func statusHandler(rdb *redis.Client, ready *readiness) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
 		status, err := readStatus(r.Context(), rdb)
 		if err == nil {
 			status.AwaitingApproval = status.Role == imapi.RoleMaster && !ready.approved.Load()
@@ -35,8 +45,12 @@ func apiHandler(rdb *redis.Client, guard *epochGuard, ready *readiness) http.Han
 			}
 		}
 		writeResult(w, status, err)
-	})
+	}
+}
 
+// epochHandlers serves the commands that move the primary, each for an
+// epoch, see epochGuard.
+func epochHandlers(mux *http.ServeMux, rdb *redis.Client, guard *epochGuard, ready *readiness) {
 	mux.HandleFunc("POST "+imapi.PathReplicaOf, func(w http.ResponseWriter, r *http.Request) {
 		req, ok := decode(w, r, "expected a JSON body with epoch >= 1 and primaryHost",
 			func(req imapi.ReplicaOfRequest) bool { return req.Epoch >= 1 && req.PrimaryHost != "" })
@@ -60,9 +74,12 @@ func apiHandler(rdb *redis.Client, guard *epochGuard, ready *readiness) http.Han
 			})
 		}
 	})
+}
 
-	// No epoch: the configuration does not depend on which Pod is the primary.
-	mux.HandleFunc("POST "+imapi.PathConfig, func(w http.ResponseWriter, r *http.Request) {
+// configHandler applies the configuration. No epoch: it does not depend on
+// which Pod is the primary.
+func configHandler(rdb *redis.Client, guard *epochGuard) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
 		req, ok := decode(w, r, "expected a JSON body with persistence, maxmemoryPolicy and maxmemoryRatio",
 			func(req imapi.ConfigRequest) bool {
 				return req.MaxmemoryPolicy != "" && req.MaxmemoryRatio >= 1 && slices.Contains(
@@ -80,9 +97,7 @@ func apiHandler(rdb *redis.Client, guard *epochGuard, ready *readiness) http.Han
 			return err
 		})
 		writeResult(w, resp, err)
-	})
-	clusterHandlers(mux, rdb, guard)
-	return mux
+	}
 }
 
 // decode reads the JSON body of r as a T. It answers 400 with message and
